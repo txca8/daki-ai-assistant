@@ -68,7 +68,10 @@ function assistantPauseStateKey(msg, actorId, business) {
 
 
 async function detectHumanHandoffIntent(env, userText, history = []) {
-  // Normalize common Workers AI response formats without assuming one model-specific shape.
+  // Use a non-reasoning instruct model for the one-token handoff decision.
+  // Gemma 4 can return its internal reasoning with message.content=null and
+  // finish_reason=length, which is not a usable classifier answer.
+  const HANDOFF_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
   const extractClassifierText = (value, depth = 0) => {
     if (value == null || depth > 4) return "";
     if (typeof value === "string") return value;
@@ -97,53 +100,50 @@ async function detectHumanHandoffIntent(env, userText, history = []) {
     return "";
   };
 
-  // Semantic-only intent understanding. No phrase lists, keyword matching or dialect-specific rules.
-  const context = (Array.isArray(history) ? history : []).slice(-8).map(item => ({
+  const context = (Array.isArray(history) ? history : []).slice(-6).map(item => ({
     role: item.role === "assistant" ? "assistant" : "user",
-    content: String(item.content || "").slice(0, 900)
+    content: String(item.content || "").slice(0, 500)
   }));
   const classifierPrompt = [
-    "You are an intent classifier for a chat assistant.",
-    "Decide whether the latest user message, interpreted together with the recent conversation, expresses an intention to stop talking only to the automated assistant and instead speak, communicate, or be personally answered by the human account owner/operator (Mrs. Daki) or another human responsible for this account.",
-    "Understand meaning, not wording. The user may use any language, dialect, colloquial speech, slang, indirect phrasing, hints, euphemisms, spelling mistakes, transliteration, mixed languages, or refer to a person indirectly using context.",
-    "Do not require the user to mention a person's name, the word human, contact, owner, or any particular phrase.",
-    "Classify as HANDOFF when the practical intent is to reach or involve the human behind the account, even if expressed politely, indirectly, emotionally, or as a request for the person to reply personally.",
-    "Classify as NORMAL when the user merely asks the assistant a question, asks about the owner without seeking contact, or mentions a human hypothetically. If the context clearly establishes that a pronoun or indirect reference means the account owner and the user wants that person involved, classify as HANDOFF.",
-    "Do not answer the user. Output exactly one token: HANDOFF or NORMAL. No punctuation, explanation, JSON, or extra text."
+    "Classify the latest user's intent in this conversation.",
+    "HANDOFF means the user wants to speak with, contact, involve, or receive a personal reply from the human account owner/operator.",
+    "NORMAL means ordinary conversation with the assistant, including greetings, questions, and merely mentioning the owner without seeking personal contact.",
+    "Understand meaning across languages, dialects, slang, indirect wording, and context. Do not rely on exact keywords.",
+    "Return exactly one word: HANDOFF or NORMAL. No explanation."
   ].join(" ");
   const messages = [
     { role: "system", content: classifierPrompt },
     ...context,
-    { role: "user", content: String(userText || "").slice(0, 1800) }
+    { role: "user", content: String(userText || "").slice(0, 1200) }
   ];
   try {
-    let result = await env.AI.run(MODEL, { messages, max_tokens: 16, temperature: 0 });
-    let raw = extractClassifierText(result);
+    const result = await env.AI.run(HANDOFF_MODEL, { messages, max_tokens: 32, temperature: 0 });
+    const raw = extractClassifierText(result);
     const normalized = raw.trim().toUpperCase();
     if (/\bHANDOFF\b/.test(normalized) && !/\bNORMAL\b/.test(normalized)) return true;
     if (/\bNORMAL\b/.test(normalized) && !/\bHANDOFF\b/.test(normalized)) return false;
 
-    // One format-repair retry if the model did not follow the one-token contract.
-    result = await env.AI.run(MODEL, {
+    // Retry once with a shorter prompt if the model returns an invalid label.
+    const retryResult = await env.AI.run(HANDOFF_MODEL, {
       messages: [
-        { role: "system", content: "Return exactly HANDOFF if the user's intent is to reach or speak personally with the human account owner/operator; otherwise return exactly NORMAL. Judge meaning and conversation context across any language or dialect. No keyword list. Output one token only." },
-        ...context,
-        { role: "user", content: String(userText || "").slice(0, 1800) }
+        { role: "system", content: "Does the latest user message seek personal contact or a personal reply from the human account owner? Reply only HANDOFF or NORMAL." },
+        ...context.slice(-3),
+        { role: "user", content: String(userText || "").slice(0, 800) }
       ],
-      max_tokens: 16,
+      max_tokens: 32,
       temperature: 0
     });
-    raw = extractClassifierText(result);
-    const retry = raw.trim().toUpperCase();
+    const retry = extractClassifierText(retryResult).trim().toUpperCase();
     if (/\bHANDOFF\b/.test(retry) && !/\bNORMAL\b/.test(retry)) return true;
     if (/\bNORMAL\b/.test(retry) && !/\bHANDOFF\b/.test(retry)) return false;
-    console.error("Handoff classifier returned an unrecognized result:", safeString(retry, 120), "responseShape:", safeString(JSON.stringify(result), 500));
+    console.error("Handoff classifier returned an unrecognized result:", safeString(retry, 120), "model:", HANDOFF_MODEL, "finish_reason:", retryResult?.choices?.[0]?.finish_reason || "unknown", "hasContent:", !!extractClassifierText(retryResult));
   } catch (error) {
     console.error("Handoff intent classification failed:", safeString(error?.message || error, 400));
   }
   // Fail closed on AI/service failure; never substitute brittle phrase matching.
   return false;
 }
+
 function assistantControlKeyboard(paused = false) {
   return { inline_keyboard: [[{ text: paused ? "تشغيل المساعد" : "إيقاف المساعد", callback_data: paused ? "user:resume" : "user:pause" }]] };
 }
