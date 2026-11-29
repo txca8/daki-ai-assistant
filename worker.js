@@ -28,7 +28,7 @@ export default {
     const isBusinessCallback = Boolean(update.callback_query?.message?.business_connection_id)
       || callbackData.startsWith("business:user:");
     const isBusinessUpdate = Boolean(update.business_message || update.edited_business_message || isBusinessCallback);
-    const isBotUpdate = Boolean(update.message || update.edited_message || update.callback_query || update.inline_query || update.channel_post || update.edited_channel_post);
+    const isBotUpdate = Boolean(update.message || update.edited_message || update.callback_query || update.inline_query || update.channel_post || update.edited_channel_post || update.chat_member);
     if (isBusinessUpdate) return BusinessWorker.fetch(request, env, ctx);
     if (isBotUpdate) return BotWorker.fetch(request, env, ctx);
     // Ignore unsupported update types without invoking either system's business logic.
