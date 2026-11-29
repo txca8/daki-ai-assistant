@@ -1,0 +1,338 @@
+import { getScopedConfigValue } from "../shared/system-settings.js";
+// Dedicated message-processing module. Dependencies are injected by its owning system.
+export function createMessageHandler(deps) {
+  const { OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard } = deps;
+  return async function handleMessage(env, msg, business) {
+  if (!msg?.chat || !msg?.from) return;
+  const actorId = getUserId(msg.from);
+  const chatId = msg.chat.id;
+  const isGroup = msg.chat.type === "group" || msg.chat.type === "supergroup";
+  const connectionId = business ? msg.business_connection_id : "";
+  const activeScope = business ? "business" : "bot";
+  const scopedReplyConfig = await loadSystemConfig(env, activeScope);
+  if (msg.from.is_bot && scopedReplyConfig.ignore_bots_channels === "1") return;
+  const isSticker = !!msg.sticker;
+  if (isSticker && scopedReplyConfig.ignore_stickers === "1") return;
+  const messageText = String(msg.text || msg.caption || (isSticker ? `[ملصق تيليجرام ${msg.sticker.emoji || ''}]` : "")).trim();
+
+  await upsertUser(env, msg.from, business);
+  if (isGroup) await upsertGroup(env, msg.chat, business);
+  const groupConfig = isGroup ? await loadSystemGroupConfig(env,activeScope,chatId) : {};
+  const effectiveConfig = { ...scopedReplyConfig, ...groupConfig };
+
+  // Welcome newly joined members using the Bot API; delete the Telegram service event only when configured.
+  const isServiceMessage = !!(msg.new_chat_members?.length || msg.left_chat_member || msg.new_chat_title || msg.new_chat_photo || msg.delete_chat_photo || msg.pinned_message || msg.group_chat_created || msg.supergroup_chat_created || msg.migrate_to_chat_id || msg.migrate_from_chat_id || msg.forum_topic_created || msg.forum_topic_closed || msg.forum_topic_reopened);
+  if (!business && isGroup && isServiceMessage) {
+    if (Array.isArray(msg.new_chat_members) && msg.new_chat_members.length && effectiveConfig.welcome_enabled === "1") {
+      const template = String(effectiveConfig.welcome_text || "أهلاً {name} بك في {chat}! يرجى الالتزام بقوانين المجموعة.").slice(0,1000);
+      for (const member of msg.new_chat_members.filter(item => !item.is_bot)) {
+        const name = [member.first_name,member.last_name].filter(Boolean).join(" ") || member.username || "صديقنا";
+        const welcome = template.replace(/\{name\}/g,name).replace(/\{chat\}/g,String(msg.chat.title || "المجموعة"));
+        await sendMessage(env,chatId,welcome,{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+      }
+    }
+    if (effectiveConfig.auto_delete_service_messages === "1" && msg.message_id) {
+      try { await tg(env,"deleteMessage",{chat_id:chatId,message_id:msg.message_id}); }
+      catch(error) { await logError(env,"SERVICE_MESSAGE_DELETE",error,`chat=${chatId},message=${msg.message_id}`); }
+    }
+    return;
+  }
+
+  // Group flood protection is isolated by Bot group and user.
+  if (!business && isGroup && effectiveConfig.anti_spam === "1" && actorId !== OWNER_ID && !(await getAdmin(env,actorId))) {
+    const now = nowTs();
+    const limit = Math.max(1,Math.min(120,Number(effectiveConfig.flood_limit_per_minute || 8) || 8));
+    const counter = await env.DB.prepare(`INSERT INTO system_group_rate_limits(system_scope,chat_id,user_id,window_started,request_count)
+      VALUES('bot',?,?,?,1) ON CONFLICT(system_scope,chat_id,user_id) DO UPDATE SET
+      window_started=CASE WHEN system_group_rate_limits.window_started<=? THEN excluded.window_started ELSE system_group_rate_limits.window_started END,
+      request_count=CASE WHEN system_group_rate_limits.window_started<=? THEN 1 ELSE system_group_rate_limits.request_count+1 END
+      RETURNING request_count`).bind(String(chatId),actorId,now,now-60,now-60).first();
+    if (Number(counter?.request_count || 0) > limit) {
+      const minutes = Math.max(1,Math.min(1440,Number(effectiveConfig.flood_mute_minutes || 10) || 10));
+      const until = now + minutes*60;
+      try {
+        await tg(env,"restrictChatMember",{chat_id:chatId,user_id:Number(actorId),permissions:{can_send_messages:false,can_send_audios:false,can_send_documents:false,can_send_photos:false,can_send_videos:false,can_send_video_notes:false,can_send_voice_notes:false,can_send_polls:false,can_send_other_messages:false,can_add_web_page_previews:false},until_date:until});
+        await env.DB.prepare(`INSERT INTO system_mutes(system_scope,user_id,chat_id,until_ts,reason,muted_by) VALUES('bot',?,?,?,?,?)
+          ON CONFLICT(system_scope,user_id,chat_id) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason,muted_by=excluded.muted_by`)
+          .bind(actorId,String(chatId),until,"Anti-spam flood limit", "system").run();
+        await sendMessage(env,chatId,`تم كتم العضو ${msg.from.first_name || actorId} لمدة ${minutes} دقيقة بسبب الإغراق بالرسائل.`,replyOptions(msg,false));
+      } catch(error) { await logError(env,"ANTI_SPAM_MUTE",error,`chat=${chatId},user=${actorId}`); }
+      return;
+    }
+  }
+
+  if (isGroup && effectiveConfig.block_links === "1" && /(?:https?:\/\/|www\.|t\.me\/)/i.test(messageText)) {
+    if (!business) {
+      try { if (msg.message_id) await tg(env,"deleteMessage",{chat_id:chatId,message_id:msg.message_id}); }
+      catch(error) { await logError(env,"BLOCK_LINK_DELETE",error,`chat=${chatId},message=${msg.message_id}`); }
+      await sendMessage(env,chatId,"تم حذف الرسالة لأن نشر الروابط غير مسموح في هذه المجموعة.",replyOptions(msg,false));
+    }
+    return;
+  }
+
+  const command = parseCommand(messageText, BOT_USERNAME);
+  if (business && actorId === OWNER_ID && !command && scopedReplyConfig.stop_on_manual_reply !== "0") {
+    const ownerTools = await env.DB.prepare("SELECT command_name FROM system_custom_commands WHERE system_scope='business' AND category='tools' AND enabled=1").all();
+    const isOwnerTool = (ownerTools.results || []).some(rule=>messageText.toLocaleLowerCase().startsWith(String(rule.command_name).toLocaleLowerCase()));
+    if (!isOwnerTool) {
+      const peerId = String(chatId);
+      const manualPauseKey = assistantPauseStateKey({ chat: { id: chatId } }, peerId, true);
+      await env.DB.prepare(`INSERT INTO system_daki_state(system_scope,state_key,state_value,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP)
+        ON CONFLICT(system_scope,state_key) DO UPDATE SET state_value=excluded.state_value,updated_at=CURRENT_TIMESTAMP`)
+        .bind(activeScope,manualPauseKey,String(nowTs()+24*60*60)).run();
+      return;
+    }
+  }
+  // Respect the independent Business/Bot master switch before commands or AI classifiers run.
+  const enabledKey = business ? "business_enabled" : "bot_enabled";
+  if (await getScopedConfigValue(env,activeScope,enabledKey,"1") !== "1") {
+    if (actorId === OWNER_ID) {
+      const label = business ? "مساعد حساب Telegram Business" : "بوت DAKI";
+      await sendMessage(env,chatId,`${label} متوقف حالياً من لوحة الإدارة.`,replyOptions(msg,business));
+    }
+    return;
+  }
+  // Gate ordinary group text before the AI handoff classifier; slash commands remain available.
+  if (isGroup && !command && !(await isGroupAllowed(env,chatId,messageText,msg.reply_to_message,business))) return;
+  if (actorId !== OWNER_ID && await isSystemBanned(env,activeScope,actorId)) return;
+  const stateKey = handoffStateKey(msg, actorId, business);
+  if (command?.name === "bot") {
+    await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope=? AND (state_key=? OR state_key=?)")
+      .bind(activeScope,stateKey, assistantPauseStateKey(msg, actorId, business)).run();
+    await sendMessage(env, chatId, "عاد مساعد DAKI إلى العمل. كيف يمكنني مساعدتك؟", replyOptions(msg, business));
+    return;
+  }
+  const userPauseKey = assistantPauseStateKey(msg, actorId, business);
+  const userPause = await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope=? AND state_key=?").bind(activeScope,userPauseKey).first();
+  if (userPause && !ADMIN_COMMANDS.some(item => item.name === command?.name)) return;
+  if (actorId !== OWNER_ID) {
+    const paused = await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope=? AND state_key=?").bind(activeScope,stateKey).first();
+    if (paused && Number(paused.state_value) > nowTs()) return;
+    if (paused) await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope=? AND state_key=?").bind(activeScope,stateKey).run();
+  }
+  const continuationKey = continuationStateKey(msg, actorId, business);
+  const pendingContinuation = await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope=? AND state_key=?").bind(activeScope,continuationKey).first();
+  if (pendingContinuation) {
+    let pending = [];
+    try { pending = JSON.parse(pendingContinuation.state_value || "[]"); } catch (_) {}
+    if (Array.isArray(pending) && pending.length && isContinueRequest(messageText)) {
+      const nextPart = String(pending.shift() || "");
+      if (pending.length) {
+        await env.DB.prepare("UPDATE system_daki_state SET state_value=?,updated_at=CURRENT_TIMESTAMP WHERE system_scope=? AND state_key=?")
+          .bind(JSON.stringify(pending),activeScope,continuationKey).run();
+      } else {
+        await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope=? AND state_key=?").bind(activeScope,continuationKey).run();
+      }
+      await sendAnswerPart(env, chatId, nextPart, msg, business, pending.length > 0);
+      return;
+    }
+    // A different message starts a new request; discard the old continuation.
+    await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope=? AND state_key=?").bind(activeScope,continuationKey).run();
+  }
+  if (!business && actorId !== OWNER_ID && await getSetting(env,"maintenance","0") === "1") {
+    const maintenanceMessage = safeString(scopedReplyConfig.maintenance_message || "DAKI في وضع الصيانة حالياً. حاول مرة أخرى لاحقاً.",1000);
+    await sendMessage(env,chatId,maintenanceMessage,replyOptions(msg,false));
+    return;
+  }
+
+  if (!business && !isGroup && actorId !== OWNER_ID && scopedReplyConfig.force_sub_enabled === "1" && scopedReplyConfig.force_sub_channel) {
+    const channel = String(scopedReplyConfig.force_sub_channel).trim();
+    try {
+      const membership = await tg(env,"getChatMember",{chat_id:channel,user_id:Number(actorId)});
+      const member = ["creator","administrator","member"].includes(membership?.status) || (membership?.status === "restricted" && membership?.is_member === true);
+      if (!member) {
+        const username = channel.startsWith("@") ? channel.slice(1) : "";
+        const joinUrl = username ? `https://t.me/${username}` : CHANNEL_URL;
+        await sendMessage(env,chatId,"لاستخدام DAKI، يرجى الاشتراك في قناة المدرسة أولاً ثم إرسال /start مجدداً.",{reply_markup:{inline_keyboard:[[{text:"الاشتراك في القناة",url:joinUrl}]]}});
+        return;
+      }
+    } catch(error) {
+      await logError(env,"FORCE_SUBSCRIPTION_CHECK",error,`user=${actorId},channel=${channel}`);
+      await sendMessage(env,chatId,"تعذر التحقق من الاشتراك حالياً. حاول مرة أخرى بعد قليل.",replyOptions(msg,false));
+      return;
+    }
+  }
+
+  if (business && !isGroup && messageText) {
+    const businessRules = await env.DB.prepare("SELECT command_name,category,response_text,enabled FROM system_custom_commands WHERE system_scope='business' AND enabled=1 ORDER BY LENGTH(command_name) DESC").all();
+    const matchedRule = (businessRules.results || []).find(rule => {
+      if (rule.category === 'tools' && actorId !== OWNER_ID) return false;
+      return messageText.toLocaleLowerCase().startsWith(String(rule.command_name).toLocaleLowerCase());
+    });
+    if (matchedRule) {
+      await sendMessage(env,chatId,safeString(matchedRule.response_text,4000),replyOptions(msg,true));
+      await audit(env,actorId,"custom_business_rule_run",matchedRule.command_name,String(chatId));
+      return;
+    }
+  }
+
+  if (command?.name === "start" && !isGroup) {
+    await markWelcomed(env, chatId, actorId, connectionId);
+    await sendWelcome(env, msg, business);
+    return;
+  }
+  if (business && command?.name === "start") return;
+  let handoffHistory = [];
+
+if (business) {
+  const existingHandoffKey = conversationKey(chatId, connectionId, actorId, business);
+  const existingHandoffConversation = await env.DB.prepare(
+    "SELECT id FROM conversations WHERE conversation_key=?"
+  ).bind(existingHandoffKey).first();
+
+  handoffHistory = existingHandoffConversation
+    ? await loadHistory(env, existingHandoffConversation.id)
+    : [];
+}
+  if (business && !command && actorId !== OWNER_ID && scopedReplyConfig.handoff_enabled !== "0" &&
+      await detectHumanHandoffIntent(env, messageText, handoffHistory)) {
+    const displayName = [msg.from.first_name, msg.from.last_name].filter(Boolean).join(" ") || "غير معروف";
+    const username = msg.from.username ? "@" + msg.from.username : "بدون اسم مستخدم";
+    const contextLabel = business ? "Telegram Business" : (isGroup ? "مجموعة" : "محادثة البوت");
+    const ownerNotice = `طلب تواصل بشري جديد إلى السيدة داكي\nالاسم: ${displayName}\nالمعرف: ${username}\nTelegram ID: ${actorId}\nالمحادثة: ${contextLabel}\nChat ID: ${chatId}\n\nنص الطلب: ${messageText.slice(0, 1200)}`;
+    let notified = false;
+    try {
+      await sendMessage(env, OWNER_ID, ownerNotice);
+      notified = true;
+    } catch (notifyError) {
+      await logError(env, "HUMAN_HANDOFF_NOTIFY", notifyError, `user=${actorId}, chat=${chatId}`);
+    }
+    if (!notified) {
+      await sendMessage(env, chatId,
+        "أعتذر، لم أتمكن من إيصال طلبك تلقائياً إلى السيدة داكي. يرجى مراسلة قناة Daki Schule مباشرة. لم أوقف المساعد في هذه المحادثة.",
+        { ...replyOptions(msg, business), reply_markup: { inline_keyboard: [[{ text: "Daki Schule", url: CHANNEL_URL }]] } });
+      return;
+    }
+    const pauseHours = Math.max(1, Math.min(72, Number(scopedReplyConfig.handoff_pause_hours || 10) || 10));
+    const until = nowTs() + pauseHours * 60 * 60;
+    await env.DB.prepare(`INSERT INTO system_daki_state(system_scope,state_key,state_value,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP)
+      ON CONFLICT(system_scope,state_key) DO UPDATE SET state_value=excluded.state_value,updated_at=CURRENT_TIMESTAMP`)
+      .bind(activeScope,stateKey, String(until)).run();
+    await sendMessage(env, chatId,
+      "لقد تواصلت بالفعل مع السيدة Daki، وستستجيب لك قريباً.\n\nإذا أردت عودة المساعد قبل ذلك، اضغط على زر /bot أو أرسل الأمر /bot، ثم أرسل رسالة جديدة لاستئناف المحادثة. لن أرد على الرسائل التي ترسلها أثناء فترة التوقف.",
+      { ...replyOptions(msg, business), reply_markup: channelKeyboard(true) });
+    return;
+  }
+
+  // First private/business contact receives one concise welcome instead of a second AI reply.
+  if (!command && !isGroup && actorId !== OWNER_ID &&
+      !(await hasWelcomed(env, chatId, actorId, connectionId))) {
+    await markWelcomed(env, chatId, actorId, connectionId);
+    await sendWelcome(env, msg, business);
+    return;
+  }
+
+  if (msg.document && actorId === OWNER_ID && /\/restore\b/i.test(msg.caption || "")) {
+    try {
+      const count = await restoreBackup(env, msg, actorId);
+      await sendMessage(env, chatId, `اكتملت الاستعادة الدمجية. السجلات التي تمت مراجعتها: ${count}.`, replyOptions(msg, business));
+    } catch (e) {
+      await sendMessage(env, chatId, `فشلت الاستعادة: ${e.message}`, replyOptions(msg, business));
+    }
+    return;
+  }
+
+  if (command) {
+    if (!business) {
+      const custom = await env.DB.prepare("SELECT command_name,response_text,min_rank,enabled FROM system_custom_commands WHERE system_scope='bot' AND command_name=?")
+        .bind(command.name).first();
+      if (custom) {
+        const globalCustom = await env.DB.prepare("SELECT enabled FROM system_command_settings WHERE system_scope='bot' AND command_name=?").bind(command.name).first();
+        if (Number(custom.enabled) === 0 || (globalCustom && Number(globalCustom.enabled) === 0)) { await sendMessage(env,chatId,"هذا الأمر معطّل حالياً.",replyOptions(msg,business)); return; }
+        const minimum = ({1:90,3:80,4:70,5:60})[Number(custom.min_rank)] || 60;
+        const sender = actorId === OWNER_ID ? {role:'primary_owner'} : await getAdmin(env,actorId);
+        if (!sender || (Number(custom.min_rank) === 1 && actorId !== OWNER_ID) || (ADMIN_ROLE_RANK[sender.role] ?? 0) < minimum) { await sendMessage(env,chatId,"ليست لديك الرتبة اللازمة لتنفيذ هذا الأمر.",replyOptions(msg,business)); return; }
+        if (isGroup) {
+          const groupCommand = await env.DB.prepare("SELECT enabled FROM system_group_command_settings WHERE system_scope='bot' AND chat_id=? AND command_name=?").bind(String(chatId),command.name).first();
+          if (groupCommand && Number(groupCommand.enabled) === 0) { await sendMessage(env,chatId,"هذا الأمر غير مفعّل في هذه المجموعة.",replyOptions(msg,business)); return; }
+        }
+        await sendMessage(env,chatId,safeString(custom.response_text,4000),replyOptions(msg,business));
+        await audit(env,actorId,"custom_bot_command_run",command.name,String(chatId));
+        return;
+      }
+    }
+    if (ADMIN_COMMANDS.some(item => item.name === command.name && !item.ownerOnly)) {
+      const globalCommand = await env.DB.prepare("SELECT enabled FROM system_command_settings WHERE system_scope=? AND command_name=?")
+        .bind(activeScope,command.name).first();
+      if (globalCommand && Number(globalCommand.enabled) === 0 && actorId !== OWNER_ID) {
+        await sendMessage(env,chatId,"هذا الأمر معطّل حالياً من إدارة البوت.",replyOptions(msg,business));
+        return;
+      }
+    }
+    if (isGroup && ADMIN_COMMANDS.some(item => item.name === command.name)) {
+      const groupCommand = await env.DB.prepare("SELECT enabled FROM system_group_command_settings WHERE system_scope=? AND chat_id=? AND command_name=?")
+        .bind(activeScope,String(chatId), command.name).first();
+      if (groupCommand && Number(groupCommand.enabled) === 0 && actorId !== OWNER_ID) {
+        await sendMessage(env, chatId, "هذا الأمر غير مفعّل في هذه المجموعة.", replyOptions(msg, business));
+        return;
+      }
+    }
+    const handled = await commandReply(env, msg, business, actorId, command);
+    if (handled) return;
+  }
+
+  if (await isSystemContentBlocked(env, activeScope, messageText, isGroup ? groupConfig : null)) return;
+  const mute = await env.DB.prepare("SELECT until_ts FROM system_mutes WHERE system_scope=? AND user_id=? AND chat_id=?")
+    .bind(activeScope,actorId,String(chatId)).first();
+  if (mute && Number(mute.until_ts) > nowTs()) return;
+  if (mute) await env.DB.prepare("DELETE FROM system_mutes WHERE system_scope=? AND user_id=? AND chat_id=?")
+    .bind(activeScope,actorId,String(chatId)).run();
+  if (isGroup) {
+    const scopedConfig = await loadSystemConfig(env, business ? "business" : "bot");
+    if (business && scopedConfig.group_auto_reply !== "1") return;
+    const allowed = await isGroupAllowed(env, chatId, messageText, msg.reply_to_message, business);
+    if (!allowed) return;
+  } else if (!business && !isPrivate(msg.chat)) {
+    return;
+  }
+
+  if (!messageText) return;
+  if (business && isPrivate(msg.chat) && scopedReplyConfig.private_auto_reply === "0") return;
+  // Keep Telegram Business and the standalone bot independently switchable.
+  // Existing bot_enabled values continue to control the bot; Business defaults to enabled.
+  if (actorId !== OWNER_ID && !(await consumeSystemRateLimit(env,activeScope,actorId,scopedReplyConfig.rate_limit_per_user))) return;
+  if (business) {
+    const schedule = businessScheduleState(scopedReplyConfig);
+    if (!schedule.open && actorId !== OWNER_ID) {
+      const away = String(scopedReplyConfig.away_message || "شكراً لرسالتك. نحن خارج ساعات العمل حالياً وسنعود إليك عند استئناف الدوام.").trim();
+      await sendMessage(env,chatId,away,replyOptions(msg,business));
+      await markBusinessMessageRead(env,msg,scopedReplyConfig);
+      return;
+    }
+  }
+
+  const key = conversationKey(chatId, connectionId, actorId, business);
+  const conversation = await getConversation(env, key, chatId, actorId, connectionId, msg.chat.type);
+  try {
+    const typingDelay = business ? Math.max(0, Math.min(8, Number(scopedReplyConfig.typing_delay || 0) || 0)) : 0;
+    if (typingDelay > 0) {
+      await tg(env, "sendChatAction", { chat_id: chatId, action: "typing", ...(connectionId ? { business_connection_id: connectionId } : {}) });
+      await new Promise(resolve => setTimeout(resolve, typingDelay * 1000));
+    }
+    const parsed = await aiReply(env, conversation.id, actorId, messageText, business);
+    const answer = String(parsed.reply || "").trim();
+    const parts = splitAnswerCoherently(answer, 2800);
+    if (!parts.length) throw new Error("DAKI returned an empty answer");
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) await new Promise(resolve => setTimeout(resolve, 1100));
+      try {
+        await sendAnswerPart(env, chatId, parts[i], msg, business, i < parts.length - 1);
+      } catch (formatError) {
+        if (/parse entities|can't parse|unsupported start tag|unsupported end tag/i.test(String(formatError?.message || formatError))) {
+          const fallbackOptions = replyOptions(msg, business);
+          if (business) fallbackOptions.reply_markup = assistantControlKeyboard(false);
+          await sendMessage(env, chatId, parts[i], fallbackOptions);
+        } else {
+          throw formatError;
+        }
+      }
+    }
+    if (business) await markBusinessMessageRead(env,msg,scopedReplyConfig);
+  } catch (e) {
+    await logError(env, "AI_REPLY", e, `user=${actorId}, chat=${chatId}`);
+    await sendMessage(env, chatId,
+      `تعذر على DAKI إكمال هذه الرسالة بعد عدة محاولات. تم تسجيل الخطأ تقنياً. حاول مجدداً بعد قليل.`,
+      replyOptions(msg, business));
+  }
+}
+}
