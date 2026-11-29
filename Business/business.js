@@ -68,6 +68,35 @@ function assistantPauseStateKey(msg, actorId, business) {
 
 
 async function detectHumanHandoffIntent(env, userText, history = []) {
+  // Normalize common Workers AI response formats without assuming one model-specific shape.
+  const extractClassifierText = (value, depth = 0) => {
+    if (value == null || depth > 4) return "";
+    if (typeof value === "string") return value;
+    if (Array.isArray(value)) {
+      return value.map(item => extractClassifierText(item, depth + 1)).filter(Boolean).join(" ");
+    }
+    if (typeof value !== "object") return String(value);
+    const candidates = [
+      value.response,
+      value.generated_text,
+      value.output_text,
+      value.text,
+      value.content,
+      value.output,
+      value.result,
+      value.choices?.[0]?.message?.content,
+      value.choices?.[0]?.text,
+      value.results?.[0]?.generated_text,
+      value.results?.[0]?.text,
+      value.outputs?.[0]?.content
+    ];
+    for (const candidate of candidates) {
+      const extracted = extractClassifierText(candidate, depth + 1);
+      if (extracted.trim()) return extracted;
+    }
+    return "";
+  };
+
   // Semantic-only intent understanding. No phrase lists, keyword matching or dialect-specific rules.
   const context = (Array.isArray(history) ? history : []).slice(-8).map(item => ({
     role: item.role === "assistant" ? "assistant" : "user",
@@ -88,13 +117,8 @@ async function detectHumanHandoffIntent(env, userText, history = []) {
     { role: "user", content: String(userText || "").slice(0, 1800) }
   ];
   try {
-    let result = await env.AI.run(MODEL, { messages, max_tokens: 8, temperature: 0 });
-    let raw = result?.response ?? result?.choices?.[0]?.message?.content ??
-      result?.result?.response ?? result?.output ?? "";
-    if (typeof raw !== "string") {
-      if (raw && typeof raw === "object") raw = raw.text ?? raw.content ?? JSON.stringify(raw);
-      else raw = String(raw ?? "");
-    }
+    let result = await env.AI.run(MODEL, { messages, max_tokens: 16, temperature: 0 });
+    let raw = extractClassifierText(result);
     const normalized = raw.trim().toUpperCase();
     if (/\bHANDOFF\b/.test(normalized) && !/\bNORMAL\b/.test(normalized)) return true;
     if (/\bNORMAL\b/.test(normalized) && !/\bHANDOFF\b/.test(normalized)) return false;
@@ -106,15 +130,10 @@ async function detectHumanHandoffIntent(env, userText, history = []) {
         ...context,
         { role: "user", content: String(userText || "").slice(0, 1800) }
       ],
-      max_tokens: 8,
+      max_tokens: 16,
       temperature: 0
     });
-    raw = result?.response ?? result?.choices?.[0]?.message?.content ??
-      result?.result?.response ?? result?.output ?? "";
-    if (typeof raw !== "string") {
-      if (raw && typeof raw === "object") raw = raw.text ?? raw.content ?? JSON.stringify(raw);
-      else raw = String(raw ?? "");
-    }
+    raw = extractClassifierText(result);
     const retry = raw.trim().toUpperCase();
     if (/\bHANDOFF\b/.test(retry) && !/\bNORMAL\b/.test(retry)) return true;
     if (/\bNORMAL\b/.test(retry) && !/\bHANDOFF\b/.test(retry)) return false;
@@ -181,7 +200,7 @@ const COMMAND_SYSTEM = createCommandSystem({
   getSetting, setSetting, audit, tg, sendBackup, logError
 });
 const commandReply = COMMAND_SYSTEM.execute;
-const handleMessage = createMessageHandler({ OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate });
+const handleMessage = createMessageHandler({ OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate });
 
 async function logError(env, type, error, details = "") {
   const msg = safeString(error?.message || error, 1000);
