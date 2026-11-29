@@ -320,7 +320,7 @@ if (business) {
       } catch (formatError) {
         if (/parse entities|can't parse|unsupported start tag|unsupported end tag/i.test(String(formatError?.message || formatError))) {
           const fallbackOptions = replyOptions(msg, business);
-          if (business) fallbackOptions.reply_markup = assistantControlKeyboard(false);
+          if (business) fallbackOptions.reply_markup = assistantControlKeyboard(false, msg?.business_connection_id);
           await sendMessage(env, chatId, parts[i], fallbackOptions);
         } else {
           throw formatError;
