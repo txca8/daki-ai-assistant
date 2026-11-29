@@ -1,0 +1,107 @@
+const BACKUP_SCHEMA_VERSION = 1;
+const SCOPE_TABLES = new Set(["system_config","system_instructions","system_bans","system_users","system_groups","system_rules","system_rate_limits","system_group_rate_limits","system_group_settings","system_mutes","system_usage_stats","system_learning_profiles","system_warnings","system_group_command_settings","system_command_settings","role_permission_templates","system_custom_commands","system_group_bans","system_broadcast_jobs","system_daki_state","system_admins","system_audit_logs","system_error_logs","system_alerts","system_welcome_events","system_profile_settings","system_backup_logs"]);
+const LEGACY_BUSINESS_EXCLUDED = new Set(["users","conversations","messages","learning_profiles","recurring_mistakes","admins","admin_custom_commands","blocked_users","warnings","groups","bot_settings","instructions","audit_logs","alerts","usage_stats","error_logs","backup_logs","mutes","welcome_events","daki_state","bot_profile_settings","bot_instructions","group_command_settings"]);
+export async function createBackupSnapshot(env, tables, limit = 5000, version = "unknown", scope = "bot") {
+  if (!['bot','business'].includes(scope)) throw new Error('نطاق النسخة الاحتياطية غير صالح.');
+  const snapshot = { app: "DAKI", schema_version: BACKUP_SCHEMA_VERSION, version,
+    created_at: new Date().toISOString(), row_counts: {}, truncated_tables: [], tables: {} };
+  const scopedConversationIds = new Set();
+  const scopedBroadcastJobIds = new Set();
+  for (const table of tables) {
+    if (scope === 'business' && LEGACY_BUSINESS_EXCLUDED.has(table)) continue;
+    let query, binds;
+    if (table === "conversations") {
+      query = "SELECT * FROM conversations WHERE conversation_key LIKE ? AND conversation_key NOT LIKE ? LIMIT ?";
+      binds = [scope === "bot" ? "bot:%" : "business:%", scope === "bot" ? "business:%" : "bot:%", limit + 1];
+      if (scope === "bot") { query = "SELECT * FROM conversations WHERE (conversation_key LIKE 'bot:%' OR conversation_key LIKE 'chat:%') AND conversation_key NOT LIKE 'business:%' LIMIT ?"; binds = [limit+1]; }
+    } else if (table === "messages") {
+      // Filter by the parent conversation namespace for either runtime.
+      query = scope === "bot"
+        ? `SELECT * FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE (conversation_key LIKE 'bot:%' OR conversation_key LIKE 'chat:%') AND conversation_key NOT LIKE 'business:%') LIMIT ?`
+        : `SELECT * FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE conversation_key LIKE 'business:%') LIMIT ?`;
+      binds = [limit+1];
+    } else if (table === "system_broadcast_recipients") {
+      // Join against the scoped parent job; do not depend on table iteration order.
+      query = `SELECT r.* FROM system_broadcast_recipients r JOIN system_broadcast_jobs j ON j.id=r.job_id WHERE j.system_scope=? AND r.system_scope=? LIMIT ?`;
+      binds = [scope, scope, limit+1];
+    } else {
+      const scoped = SCOPE_TABLES.has(table);
+      query = scoped ? `SELECT * FROM ${table} WHERE system_scope=? LIMIT ?` : `SELECT * FROM ${table} LIMIT ?`;
+      binds = scoped ? [scope,limit+1] : [limit+1];
+    }
+    const result = await env.DB.prepare(query).bind(...binds).all();
+    const rows = result.results || [];
+    snapshot.tables[table] = rows.slice(0,limit);
+    snapshot.row_counts[table] = Math.min(rows.length,limit);
+    if (rows.length>limit) snapshot.truncated_tables.push(table);
+    if (table === "conversations") for (const row of rows.slice(0,limit)) if (row?.id != null) scopedConversationIds.add(row.id);
+    if (table === "system_broadcast_jobs") for (const row of rows.slice(0,limit)) if (row?.id != null) scopedBroadcastJobIds.add(row.id);
+  }
+  return snapshot;
+}
+export function validateBackupSnapshot(backup, allowedTables) {
+  if (!backup || backup.app !== "DAKI" || backup.schema_version !== BACKUP_SCHEMA_VERSION ||
+      !backup.tables || typeof backup.tables !== "object" || Array.isArray(backup.tables) ||
+      !backup.row_counts || typeof backup.row_counts !== "object" || Array.isArray(backup.row_counts) ||
+      !Array.isArray(backup.truncated_tables)) {
+    throw new Error("صيغة النسخة أو إصدار مخططها غير مدعوم؛ لم يتم تغيير قاعدة البيانات.");
+  }
+  if (backup.truncated_tables.length) {
+    throw new Error(`النسخة غير مكتملة والجداول التالية تجاوزت الحد: ${backup.truncated_tables.join(", ")}. أنشئ نسخة كاملة قبل الاستعادة.`);
+  }
+  const allowed = new Set(allowedTables);
+  for (const table of Object.keys(backup.tables)) {
+    if (!allowed.has(table)) throw new Error(`النسخة تحتوي على جدول غير مسموح: ${table}.`);
+  }
+  let total = 0;
+  for (const table of allowedTables) {
+    const rows = backup.tables[table];
+    if (rows === undefined) {
+      if (Object.hasOwn(backup.row_counts, table)) throw new Error(`عداد جدول ${table} لا يطابق محتوى النسخة.`);
+      continue;
+    }
+    if (!Array.isArray(rows) || rows.length > 5000) throw new Error(`بيانات جدول ${table} غير صالحة أو تتجاوز 5000 سجل.`);
+    if (!Number.isInteger(backup.row_counts[table]) || backup.row_counts[table] !== rows.length) {
+      throw new Error(`عداد سجلات جدول ${table} لا يطابق محتوى النسخة.`);
+    }
+    total += rows.length;
+    if (total > 100000) throw new Error("حجم النسخة يتجاوز الحد الآمن للاستعادة (100000 سجل).");
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) throw new Error(`يوجد سجل غير صالح في جدول ${table}.`);
+      for (const [key, value] of Object.entries(row)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ||
+            value !== null && !["string", "number"].includes(typeof value) ||
+            typeof value === "number" && !Number.isFinite(value)) {
+          throw new Error(`قيمة أو عمود غير صالح في جدول ${table}.`);
+        }
+      }
+    }
+  }
+  for (const table of Object.keys(backup.row_counts)) {
+    if (!allowed.has(table) || !Object.hasOwn(backup.tables, table)) {
+      throw new Error(`بيانات عداد النسخة غير متطابقة عند جدول ${table}.`);
+    }
+  }
+  return true;
+}
+
+
+export function filterBackupTablesForScope(tables, scope) {
+  if (!["bot","business"].includes(scope)) throw new Error("نطاق الاستعادة غير صالح.");
+  // Business permits explicit system-scoped tables and conversation history
+  // whose parent conversation key is scoped. Unscoped legacy tables remain blocked.
+  return scope === "business" ? tables.filter(t => SCOPE_TABLES.has(t) || ["conversations","messages","system_broadcast_recipients"].includes(t)) : tables;
+}
+export function filterBackupRowsForScope(table, rows, scope, backupContext = null) {
+  if (!['bot','business'].includes(scope)) throw new Error('نطاق الاستعادة غير صالح.');
+  if (scope === "business" && !SCOPE_TABLES.has(table) && !["conversations","messages","system_broadcast_recipients"].includes(table)) return [];
+  if (SCOPE_TABLES.has(table)) return rows.filter(row => row.system_scope === scope);
+  if (table === "system_broadcast_recipients") { const jobs = backupContext?.tables?.system_broadcast_jobs || []; const ids = new Set(jobs.filter(j=>j.system_scope===scope).map(j=>j.id)); return rows.filter(r=>ids.has(r.job_id)); }
+  if (table === "conversations") return rows.filter(row => scope === "bot" ? ((String(row.conversation_key||'').startsWith('bot:') || String(row.conversation_key||'').startsWith('chat:')) && !String(row.conversation_key||'').startsWith('business:')) : String(row.conversation_key||'').startsWith('business:'));
+  if (table === "messages") {
+    const conversations = backupContext?.tables?.conversations || [];
+    const ids = new Set(filterBackupRowsForScope("conversations",conversations,scope).map(r=>r.id));
+    return rows.filter(r=>ids.has(r.conversation_id));
+  }
+  return rows;
+}
