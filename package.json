@@ -1,11 +1,12 @@
 {
-  "name": "daki-ai-assistant",
+  "name": "daki-assistant-separated",
   "private": true,
-  "version": "2.9.8",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
+    "check": "node --check shared/system-schema.js && node --check shared/message-handler.js && node --check shared/moderation.js && node --check shared/system-settings.js && node --check shared/runtime-utils.js && node --check shared/ai-context.js && node --check shared/telegram-format.js && node --check shared/database-backup.js && node --check shared/system-database.js && node --check worker.js && node --check Bot/admin.js && node --check Bot/message-handler.js && node --check Business/message-handler.js && node --check Bot/bot.js && node --check Business/business.js && node --check Bot/ai.js && node --check Business/ai.js && node --check Bot/commands.js && node --check Business/commands.js && node --check Bot/moderation.js && node --check Business/moderation.js",
     "dev": "wrangler dev",
-    "check": "node --check worker.js && node --check commands.js && node --check moderation.js && node --check dashboard/admin-html.js"
+    "test": "node --test tests/*.test.js"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
