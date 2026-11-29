@@ -144,13 +144,14 @@ async function detectHumanHandoffIntent(env, userText, history = []) {
   return false;
 }
 
-function assistantControlKeyboard(paused = false) {
-  return { inline_keyboard: [[{ text: paused ? "تشغيل المساعد" : "إيقاف المساعد", callback_data: paused ? "user:resume" : "user:pause" }]] };
+function assistantControlKeyboard(paused = false, businessConnectionId = "") {
+  const connectionSuffix = businessConnectionId ? `:${encodeURIComponent(String(businessConnectionId))}` : "";
+  return { inline_keyboard: [[{ text: paused ? "تشغيل المساعد" : "إيقاف المساعد", callback_data: `${paused ? "business:user:resume" : "business:user:pause"}${connectionSuffix}` }]] };
 }
 async function sendAnswerPart(env, chatId, part, msg, business, hasMore) {
   const content = formatTelegramHtml(part);
   const options = { ...replyOptions(msg, business), parse_mode: "HTML" };
-  if (business) options.reply_markup = assistantControlKeyboard(false);
+  if (business) options.reply_markup = assistantControlKeyboard(false, msg?.business_connection_id);
   await sendMessage(env, chatId, content, options);
 }
 function getUserId(from) { return from?.id == null ? "" : String(from.id); }
@@ -562,8 +563,13 @@ async function handleCallback(env, query) {
   const message = query?.message;
   const chatId = message?.chat?.id;
   const inlineMessageId = query?.inline_message_id;
-  const businessConnectionId = message?.business_connection_id || "";
-  const data = String(query?.data || "");
+  const rawData = String(query?.data || "");
+  const rawParts = rawData.split(":");
+  const encodedConnectionId = rawParts.length > 3 ? rawParts.slice(3).join(":") : "";
+  let callbackConnectionId = "";
+  try { callbackConnectionId = encodedConnectionId ? decodeURIComponent(encodedConnectionId) : ""; } catch (_) {}
+  const businessConnectionId = message?.business_connection_id || callbackConnectionId;
+  const data = rawData.startsWith("business:") ? rawParts.slice(0, 3).join(":").slice("business:".length) : rawData;
 
   if (!query?.id) return;
   if (data === "user:bot") {
@@ -614,7 +620,7 @@ async function handleCallback(env, query) {
       text: paused
         ? "تم إيقاف مساعد DAKI في هذه المحادثة. لن يرد على رسائلك حتى تضغط تشغيل المساعد."
         : "تم تشغيل مساعد DAKI مجدداً. أرسل رسالتك التالية للمتابعة.",
-      reply_markup: assistantControlKeyboard(paused)
+      reply_markup: assistantControlKeyboard(paused, businessConnectionId)
     };
     if (businessConnectionId) editPayload.business_connection_id = businessConnectionId;
     try {
@@ -766,7 +772,7 @@ export default {
 
     try {
       await ensureSchema(env);
-      if (update.callback_query?.message?.business_connection_id) {
+      if (update.callback_query && (update.callback_query.message?.business_connection_id || String(update.callback_query.data || "").startsWith("business:user:"))) {
         await handleCallback(env, update.callback_query);
       } else if (update.business_message) {
         await handleMessage(env, update.business_message, true);
