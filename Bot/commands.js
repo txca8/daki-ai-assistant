@@ -86,7 +86,7 @@ export function parseCommand(input, botUsername = "DakiSchuleBot") {
 export async function ensureTelegramCommands(env, { VERSION, tg, safeString }) {
   // Install localized command descriptions for the bot's default, private and group menus.
   // Telegram command tokens themselves must remain lowercase Latin names; only descriptions localize.
-  const stateKey = `telegram_commands_${VERSION}_scopes_v3`;
+  const stateKey = `telegram_commands_${VERSION}_scopes_v4`;
   const existing = await env.DB.prepare(
     "SELECT state_value FROM system_daki_state WHERE system_scope='bot' AND state_key=?"
   ).bind(stateKey).first();
@@ -100,11 +100,7 @@ export async function ensureTelegramCommands(env, { VERSION, tg, safeString }) {
   ];
   const buildCommands = language => [
     { command: "start", description: language === "ar" ? "بدء المحادثة" : language === "de" ? "Gespräch starten" : language === "zh" ? "开始对话" : "Start the conversation" },
-    { command: "bot", description: language === "ar" ? "استئناف المساعد" : language === "de" ? "Assistent fortsetzen" : language === "zh" ? "恢复助手" : "Resume the assistant" },
-    ...ADMIN_COMMANDS.map(command => ({
-      command: command.name,
-      description: safeString(command.labels[language] || command.labels.ar, 240)
-    }))
+    { command: "bot", description: language === "ar" ? "استئناف المساعد" : language === "de" ? "Assistent fortsetzen" : language === "zh" ? "恢复助手" : "Resume the assistant" }
   ];
 
   for (const scope of scopes) {
