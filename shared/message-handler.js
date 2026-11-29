@@ -1,7 +1,7 @@
 import { getScopedConfigValue } from "../shared/system-settings.js";
 // Dedicated message-processing module. Dependencies are injected by its owning system.
 export function createMessageHandler(deps) {
-  const { OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate } = deps;
+  const { OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, notifyNewUser, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate } = deps;
   return async function handleMessage(env, msg, business) {
   if (!msg?.chat || !msg?.from) return;
   const actorId = getUserId(msg.from);
@@ -19,10 +19,12 @@ export function createMessageHandler(deps) {
   if (isGroup) await upsertGroup(env, msg.chat, business);
   const groupConfig = isGroup ? await loadSystemGroupConfig(env,activeScope,chatId) : {};
   const effectiveConfig = { ...scopedReplyConfig, ...groupConfig };
+  if (!business && typeof processPanelPending === "function" && await processPanelPending(env,msg)) return;
 
   // Welcome newly joined members using the Bot API; delete the Telegram service event only when configured.
   const isServiceMessage = !!(msg.new_chat_members?.length || msg.left_chat_member || msg.new_chat_title || msg.new_chat_photo || msg.delete_chat_photo || msg.pinned_message || msg.group_chat_created || msg.supergroup_chat_created || msg.migrate_to_chat_id || msg.migrate_from_chat_id || msg.forum_topic_created || msg.forum_topic_closed || msg.forum_topic_reopened);
   if (!business && isGroup && isServiceMessage) {
+    if (typeof handleGroupWelcome === "function") await handleGroupWelcome(env,msg);
     if (Array.isArray(msg.new_chat_members) && msg.new_chat_members.length && effectiveConfig.welcome_enabled === "1") {
       const template = String(effectiveConfig.welcome_text || "أهلاً {name} بك في {chat}! يرجى الالتزام بقوانين المجموعة.").slice(0,1000);
       for (const member of msg.new_chat_members.filter(item => !item.is_bot)) {
@@ -37,6 +39,7 @@ export function createMessageHandler(deps) {
     }
     return;
   }
+  if (!business && isGroup && typeof handleGroupCommandsText === "function" && await handleGroupCommandsText(env,msg)) return;
 
   // Group flood protection is isolated by Bot group and user.
   if (!business && isGroup && effectiveConfig.anti_spam === "1" && actorId !== OWNER_ID && !(await getAdmin(env,actorId))) {
@@ -92,6 +95,13 @@ export function createMessageHandler(deps) {
     }
     return;
   }
+  // Mandatory channel subscription gate for private Bot users.
+  if (!business && !isGroup && actorId !== OWNER_ID && !(await getAdmin(env,actorId)) && await getScopedConfigValue(env,"bot","subscription_enabled","0") === "1") {
+    const channel=await getScopedConfigValue(env,"bot","subscription_channel","");
+    let subscribed=!channel; // If the channel is unset, fail open rather than lock all users out.
+    if(channel) { try { const member=await tg(env,"getChatMember",{chat_id:channel,user_id:Number(actorId)}); subscribed=["member","administrator","creator"].includes(member?.status)||(member?.status==="restricted"&&member?.is_member===true); } catch(_){} }
+    if(!subscribed) { if(typeof sendSubscriptionGate === "function") await sendSubscriptionGate(env,msg); return; }
+  }
   // Gate ordinary group text before the AI handoff classifier; slash commands remain available.
   if (isGroup && !command && !(await isGroupAllowed(env,chatId,messageText,msg.reply_to_message,business))) return;
   if (actorId !== OWNER_ID && await isSystemBanned(env,activeScope,actorId)) return;
@@ -135,23 +145,6 @@ export function createMessageHandler(deps) {
     return;
   }
 
-  if (!business && !isGroup && actorId !== OWNER_ID && scopedReplyConfig.force_sub_enabled === "1" && scopedReplyConfig.force_sub_channel) {
-    const channel = String(scopedReplyConfig.force_sub_channel).trim();
-    try {
-      const membership = await tg(env,"getChatMember",{chat_id:channel,user_id:Number(actorId)});
-      const member = ["creator","administrator","member"].includes(membership?.status) || (membership?.status === "restricted" && membership?.is_member === true);
-      if (!member) {
-        const username = channel.startsWith("@") ? channel.slice(1) : "";
-        const joinUrl = username ? `https://t.me/${username}` : CHANNEL_URL;
-        await sendMessage(env,chatId,"لاستخدام DAKI، يرجى الاشتراك في قناة المدرسة أولاً ثم إرسال /start مجدداً.",{reply_markup:{inline_keyboard:[[{text:"الاشتراك في القناة",url:joinUrl}]]}});
-        return;
-      }
-    } catch(error) {
-      await logError(env,"FORCE_SUBSCRIPTION_CHECK",error,`user=${actorId},channel=${channel}`);
-      await sendMessage(env,chatId,"تعذر التحقق من الاشتراك حالياً. حاول مرة أخرى بعد قليل.",replyOptions(msg,false));
-      return;
-    }
-  }
 
   if (business && !isGroup && messageText) {
     const businessRules = await env.DB.prepare("SELECT command_name,category,response_text,enabled FROM system_custom_commands WHERE system_scope='business' AND enabled=1 ORDER BY LENGTH(command_name) DESC").all();
@@ -167,6 +160,8 @@ export function createMessageHandler(deps) {
   }
 
   if (command?.name === "start" && !isGroup) {
+    const wasWelcomed = await hasWelcomed(env, chatId, actorId, connectionId);
+    if (!business && !wasWelcomed && typeof notifyNewUser === "function") await notifyNewUser(env, msg.from);
     await markWelcomed(env, chatId, actorId, connectionId);
     await sendWelcome(env, msg, business);
     return;
@@ -217,6 +212,7 @@ if (business) {
   // First private/business contact receives one concise welcome instead of a second AI reply.
   if (!command && !isGroup && actorId !== OWNER_ID &&
       !(await hasWelcomed(env, chatId, actorId, connectionId))) {
+    await getConversation(env,conversationKey(chatId,connectionId,actorId,business),chatId,actorId,connectionId,msg.chat.type);
     await markWelcomed(env, chatId, actorId, connectionId);
     await sendWelcome(env, msg, business);
     return;
@@ -233,6 +229,7 @@ if (business) {
   }
 
   if (command) {
+    if (!business && command.name !== "start" && command.name !== "bot") return;
     if (!business) {
       const custom = await env.DB.prepare("SELECT command_name,response_text,min_rank,enabled FROM system_custom_commands WHERE system_scope='bot' AND command_name=?")
         .bind(command.name).first();
@@ -301,6 +298,11 @@ if (business) {
     }
   }
 
+  if (!business && isGroup) {
+    await env.DB.prepare(`INSERT INTO system_group_usage_stats(chat_id,event_date,quantity) VALUES(?,CURRENT_DATE,1) ON CONFLICT(chat_id,event_date) DO UPDATE SET quantity=quantity+1`).bind(String(chatId)).run();
+  } else if (!business && !isGroup) {
+    await env.DB.prepare(`INSERT INTO system_usage_stats(system_scope,user_id,event_type,event_date,quantity) VALUES('bot',?,'private_message',CURRENT_DATE,1) ON CONFLICT(system_scope,user_id,event_type,event_date) DO UPDATE SET quantity=quantity+1`).bind(actorId).run();
+  }
   const key = conversationKey(chatId, connectionId, actorId, business);
   const conversation = await getConversation(env, key, chatId, actorId, connectionId, msg.chat.type);
   try {
@@ -309,7 +311,7 @@ if (business) {
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing", ...(connectionId ? { business_connection_id: connectionId } : {}) });
       await new Promise(resolve => setTimeout(resolve, typingDelay * 1000));
     }
-    const parsed = await aiReply(env, conversation.id, actorId, messageText, business);
+    const parsed = await aiReply(env, conversation.id, actorId, messageText, business, (!business && isGroup) ? chatId : null);
     const answer = String(parsed.reply || "").trim();
     const parts = splitAnswerCoherently(answer, 2800);
     if (!parts.length) throw new Error("DAKI returned an empty answer");
