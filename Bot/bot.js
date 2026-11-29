@@ -177,6 +177,8 @@ async function ensureSchema(env) {
 
 
 
+const { hasPermission, effectiveAdminPermissions, canManageAdminTarget } = createAdminPermissions({ OWNER_ID, getAdmin, isOwner });
+
 const COMMAND_SYSTEM = createCommandSystem({
   VERSION, OWNER_ID, replyOptions, isOwner, hasPermission, sendMessage, isPrivate,
   getSetting, setSetting, audit, tg, sendBackup, logError
@@ -236,7 +238,6 @@ async function getAdmin(env, userId) {
 async function isOwner(env, userId) {
   return String(userId) === OWNER_ID;
 }
-const { hasPermission, effectiveAdminPermissions, canManageAdminTarget } = createAdminPermissions({ OWNER_ID, getAdmin, isOwner });
 
 
 
