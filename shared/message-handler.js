@@ -1,7 +1,7 @@
 import { getScopedConfigValue } from "../shared/system-settings.js";
 // Dedicated message-processing module. Dependencies are injected by its owning system.
 export function createMessageHandler(deps) {
-  const { OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard } = deps;
+  const { OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate } = deps;
   return async function handleMessage(env, msg, business) {
   if (!msg?.chat || !msg?.from) return;
   const actorId = getUserId(msg.from);
