@@ -21,8 +21,12 @@ export default {
       return new Response("Invalid Telegram update", { status: 400 });
 
     // Telegram Business messages are handled only by the Business module.
-    // Ordinary bot messages and callback queries are handled only by Bot.
-    const isBusinessCallback = Boolean(update.callback_query?.message?.business_connection_id);
+    // Bot updates go to Bot; namespaced Business controls go to Business.
+    const callbackData = String(update.callback_query?.data || "");
+    // Business pause/resume buttons carry an explicit namespace because Telegram
+    // callback_query.message may omit business_connection_id.
+    const isBusinessCallback = Boolean(update.callback_query?.message?.business_connection_id)
+      || callbackData.startsWith("business:user:");
     const isBusinessUpdate = Boolean(update.business_message || update.edited_business_message || isBusinessCallback);
     const isBotUpdate = Boolean(update.message || update.edited_message || update.callback_query || update.inline_query || update.channel_post || update.edited_channel_post);
     if (isBusinessUpdate) return BusinessWorker.fetch(request, env, ctx);
