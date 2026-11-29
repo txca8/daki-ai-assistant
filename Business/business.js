@@ -201,6 +201,7 @@ const COMMAND_SYSTEM = createCommandSystem({
   getSetting, setSetting, audit, tg, sendBackup, logError
 });
 const commandReply = COMMAND_SYSTEM.execute;
+const ADMIN_ROLE_RANK = Object.freeze({ primary_owner: 1000, owner: 90, super_admin: 80, admin: 70, moderator: 60, support: 50, watcher: 40, translator: 20, member: 0, restricted: 0 });
 const handleMessage = createMessageHandler({ OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate });
 
 async function logError(env, type, error, details = "") {
@@ -264,7 +265,6 @@ async function hasPermission(env, userId, permission) {
   const canonical = LEGACY_PERMISSION_MAP[permission] || permission;
   return hasRbacPermission({ role: admin.role, permissions: perms, permission: canonical, isPrimaryOwner: false });
 }
-const ADMIN_ROLE_RANK = Object.freeze({ primary_owner: 1000, owner: 90, super_admin: 80, admin: 70, moderator: 60, support: 50, watcher: 40, translator: 20, member: 0, restricted: 0 });
 function effectiveAdminPermissions(admin) {
   if (!admin) return [];
   let stored = {};
