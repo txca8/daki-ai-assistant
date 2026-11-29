@@ -137,7 +137,7 @@ async function detectHumanHandoffIntent(env, userText, history = []) {
     const retry = raw.trim().toUpperCase();
     if (/\bHANDOFF\b/.test(retry) && !/\bNORMAL\b/.test(retry)) return true;
     if (/\bNORMAL\b/.test(retry) && !/\bHANDOFF\b/.test(retry)) return false;
-    console.error("Handoff classifier returned an unrecognized result:", safeString(retry, 120));
+    console.error("Handoff classifier returned an unrecognized result:", safeString(retry, 120), "responseShape:", safeString(JSON.stringify(result), 500));
   } catch (error) {
     console.error("Handoff intent classification failed:", safeString(error?.message || error, 400));
   }
