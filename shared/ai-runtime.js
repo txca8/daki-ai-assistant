@@ -111,8 +111,12 @@ function classifyHttpError(provider, response, bodyText) {
   if (response.status === 404 || response.status === 410) {
     return new ProviderError(provider, "unavailable", detail, 0, response.status);
   }
-  // 400/422 and other request errors are not quota failures. Do not hide them
-  // by silently replaying the same malformed payload to other services.
+  // Provider-specific request limits (including Groq TPM/request-size limits)
+  // are provider failures: allow the fallback cycle to continue unchanged.
+  if (/request too large|tpm|tokens per minute|token.?limit|requested\s+\d+.*limit|limit\s+\d+.*requested/i.test(lower)) {
+    return new ProviderError(provider, "rate_limit", detail, retryAfterMs(response), response.status);
+  }
+  // A request rejected by one provider should not stop attempts with others.
   return new ProviderError(provider, "fatal", detail, 0, response.status);
 }
 
@@ -262,35 +266,43 @@ export async function runAIWithRetry(env, messages, temperature = undefined, max
   const providers = scope === "bot"
     ? [cloudflareProvider, ...alternativeProviders]
     : [...alternativeProviders, cloudflareProvider];
+  // Endless logical cycle: Cloudflare remains first and is re-probed each cycle.
+  // Provider cooldowns temporarily skip unavailable providers, but do not end the cycle.
+  // The platform (Worker execution limits) can still terminate a single invocation.
   const failures = [];
-  for (const provider of providers) {
-    const paused = getProviderState(scope, provider.name);
-    if (paused) {
-      failures.push(`${provider.name}: temporarily skipped (${paused.category})`);
-      continue;
-    }
-    try {
-      const raw = await provider.call();
+  while (true) {
+    let attemptedThisCycle = false;
+    let nextCooldownMs = Infinity;
+    for (const provider of providers) {
+      const state = providerState.get(stateKey(scope, provider.name));
+      if (state && state.until > Date.now()) {
+        nextCooldownMs = Math.min(nextCooldownMs, state.until - Date.now());
+        failures.push(`${provider.name}: temporarily skipped (${state.category})`);
+        continue;
+      }
+      if (state) providerState.delete(stateKey(scope, provider.name));
+      attemptedThisCycle = true;
       try {
+        const raw = await provider.call();
         const parsed = parseAIResponse(raw);
-        // Success logs intentionally contain only scope/provider/model metadata,
-        // never prompts, conversation content, or credentials.
         console.info(`[AI success][${scope}][${provider.name}][${aiSafeString(provider.model, 120)}]`);
         return parsed;
       } catch (error) {
-        throw new ProviderError(provider.name, "unavailable", aiSafeString(error?.message || error, 300));
-      }
-    } catch (error) {
-      const failure = error instanceof ProviderError
-        ? error
-        : new ProviderError(provider.name, "internal", aiSafeString(error?.message || error, 350));
-      logProviderFailure(scope, provider.name, failure);
-      failures.push(`${provider.name}: ${failure.category}`);
-      if (failure.category === "fatal" || failure.category === "internal") throw failure;
-      if (["rate_limit", "temporary", "unavailable", "credentials"].includes(failure.category)) {
-        pauseProvider(scope, provider.name, failure.category, failure.retryAfterMs);
+        const failure = error instanceof ProviderError
+          ? error
+          : new ProviderError(provider.name, "internal", aiSafeString(error?.message || error, 350));
+        logProviderFailure(scope, provider.name, failure);
+        failures.push(`${provider.name}: ${failure.category}`);
+        // Even fatal/internal failures from one provider must not stop fallback.
+        // Cool down to avoid hammering providers, then continue the cycle.
+        pauseProvider(scope, provider.name,
+          failure.category === "fatal" || failure.category === "internal" ? "temporary" : failure.category,
+          failure.retryAfterMs);
       }
     }
+    if (!attemptedThisCycle) {
+      const waitMs = Number.isFinite(nextCooldownMs) ? Math.max(250, nextCooldownMs) : 1000;
+      await new Promise(resolve => setTimeout(resolve, Math.min(waitMs, 60_000)));
+    }
   }
-  throw new Error(`All configured AI providers failed for ${scope}. ${failures.join("; ")}`);
 }
