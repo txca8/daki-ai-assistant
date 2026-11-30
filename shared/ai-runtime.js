@@ -149,7 +149,7 @@ function openAICompatibleMessages(messages) {
 async function callGemini(env, messages, temperature, maxTokens, scope) {
   const key = env.GEMINI_API_KEY;
   if (!key) throw new ProviderError("Gemini", "missing", "API key is not configured");
-  const model = String(env[`${scope.toUpperCase()}_GEMINI_MODEL`] || env.GEMINI_MODEL || "gemini-2.5-flash").trim();
+  const model = String(env[`${scope.toUpperCase()}_GEMINI_MODEL`] || env.GEMINI_MODEL || "gemini-3.8-flash").trim();
   const system = messages.filter(item => item.role === "system").map(item => String(item.content || "")).join("\n\n");
   const contents = messages.filter(item => item.role !== "system").map(item => ({
     role: item.role === "assistant" ? "model" : "user",
@@ -253,7 +253,7 @@ export async function runAIWithRetry(env, messages, temperature = undefined, max
   // conversation messages. The runtime preserves those messages and only adapts
   // the request format required by each provider; it never adds a shared persona.
   const providers = [
-    { name: "Gemini", model: String(env[`${scope.toUpperCase()}_GEMINI_MODEL`] || env.GEMINI_MODEL || "gemini-2.5-flash").trim(), call: () => callGemini(env, messages, temperature, tokenLimit, scope) },
+    { name: "Gemini", model: String(env[`${scope.toUpperCase()}_GEMINI_MODEL`] || env.GEMINI_MODEL || "gemini-3.8-flash").trim(), call: () => callGemini(env, messages, temperature, tokenLimit, scope) },
     { name: "Groq", model: String(env[`${scope.toUpperCase()}_GROQ_MODEL`] || env.GROQ_MODEL || "openai/gpt-oss-120b").trim(), call: () => callGroq(env, messages, temperature, tokenLimit, scope) },
     { name: "OpenRouter", model: String(env[`${scope.toUpperCase()}_OPENROUTER_MODEL`] || env.OPENROUTER_MODEL || "openrouter/free").trim(), call: () => callOpenRouter(env, messages, temperature, tokenLimit, scope) },
     { name: "Cloudflare Workers AI", model: String(model || "@cf/google/gemma-4-26b-a4b-it").trim(), call: () => callCloudflare(env, messages, temperature, tokenLimit, model) }
