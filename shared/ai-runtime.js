@@ -249,11 +249,14 @@ export async function runAIWithRetry(env, messages, temperature = undefined, max
     throw new Error(`Workers AI failed after 3 attempts: ${aiSafeString(lastError?.message || lastError)}`);
   }
 
+  // Each system (Bot or Business) supplies its own complete system prompt and
+  // conversation messages. The runtime preserves those messages and only adapts
+  // the request format required by each provider; it never adds a shared persona.
   const providers = [
-    { name: "Gemini", call: () => callGemini(env, messages, temperature, tokenLimit, scope) },
-    { name: "Groq", call: () => callGroq(env, messages, temperature, tokenLimit, scope) },
-    { name: "OpenRouter", call: () => callOpenRouter(env, messages, temperature, tokenLimit, scope) },
-    { name: "Cloudflare Workers AI", call: () => callCloudflare(env, messages, temperature, tokenLimit, model) }
+    { name: "Gemini", model: String(env[`${scope.toUpperCase()}_GEMINI_MODEL`] || env.GEMINI_MODEL || "gemini-2.5-flash").trim(), call: () => callGemini(env, messages, temperature, tokenLimit, scope) },
+    { name: "Groq", model: String(env[`${scope.toUpperCase()}_GROQ_MODEL`] || env.GROQ_MODEL || "openai/gpt-oss-120b").trim(), call: () => callGroq(env, messages, temperature, tokenLimit, scope) },
+    { name: "OpenRouter", model: String(env[`${scope.toUpperCase()}_OPENROUTER_MODEL`] || env.OPENROUTER_MODEL || "openrouter/free").trim(), call: () => callOpenRouter(env, messages, temperature, tokenLimit, scope) },
+    { name: "Cloudflare Workers AI", model: String(model || "@cf/google/gemma-4-26b-a4b-it").trim(), call: () => callCloudflare(env, messages, temperature, tokenLimit, model) }
   ];
   const failures = [];
   for (const provider of providers) {
@@ -265,7 +268,11 @@ export async function runAIWithRetry(env, messages, temperature = undefined, max
     try {
       const raw = await provider.call();
       try {
-        return parseAIResponse(raw);
+        const parsed = parseAIResponse(raw);
+        // Success logs intentionally contain only scope/provider/model metadata,
+        // never prompts, conversation content, or credentials.
+        console.info(`[AI success][${scope}][${provider.name}][${aiSafeString(provider.model, 120)}]`);
+        return parsed;
       } catch (error) {
         throw new ProviderError(provider.name, "unavailable", aiSafeString(error?.message || error, 300));
       }
