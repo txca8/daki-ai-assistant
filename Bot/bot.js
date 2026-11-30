@@ -69,19 +69,15 @@ function assistantPauseStateKey(msg, actorId, business) {
 
 
 async function detectHumanHandoffIntent(env, userText, history = []) {
-  // Semantic-only intent understanding. No phrase lists, keyword matching or dialect-specific rules.
   const context = (Array.isArray(history) ? history : []).slice(-8).map(item => ({
     role: item.role === "assistant" ? "assistant" : "user",
     content: String(item.content || "").slice(0, 900)
   }));
   const classifierPrompt = [
     "You are an intent classifier for a chat assistant.",
-    "Decide whether the latest user message, interpreted together with the recent conversation, expresses an intention to stop talking only to the automated assistant and instead speak, communicate, or be personally answered by the human account owner/operator (Mrs. Daki) or another human responsible for this account.",
-    "Understand meaning, not wording. The user may use any language, dialect, colloquial speech, slang, indirect phrasing, hints, euphemisms, spelling mistakes, transliteration, mixed languages, or refer to a person indirectly using context.",
-    "Do not require the user to mention a person's name, the word human, contact, owner, or any particular phrase.",
-    "Classify as HANDOFF when the practical intent is to reach or involve the human behind the account, even if expressed politely, indirectly, emotionally, or as a request for the person to reply personally.",
-    "Classify as NORMAL when the user merely asks the assistant a question, asks about the owner without seeking contact, or mentions a human hypothetically. If the context clearly establishes that a pronoun or indirect reference means the account owner and the user wants that person involved, classify as HANDOFF.",
-    "Do not answer the user. Output exactly one token: HANDOFF or NORMAL. No punctuation, explanation, JSON, or extra text."
+    "Decide whether the latest user message and recent context express a wish to speak personally with the human account owner/operator, rather than only the automated assistant.",
+    "Understand meaning across languages, dialects, slang, indirect wording, and context. Do not rely on exact keywords.",
+    "Return exactly one token: HANDOFF or NORMAL. No explanation."
   ].join(" ");
   const messages = [
     { role: "system", content: classifierPrompt },
@@ -89,41 +85,14 @@ async function detectHumanHandoffIntent(env, userText, history = []) {
     { role: "user", content: String(userText || "").slice(0, 1800) }
   ];
   try {
-    let result = await env.AI.run(MODEL, { messages, max_tokens: 8, temperature: 0 });
-    let raw = result?.response ?? result?.choices?.[0]?.message?.content ??
-      result?.result?.response ?? result?.output ?? "";
-    if (typeof raw !== "string") {
-      if (raw && typeof raw === "object") raw = raw.text ?? raw.content ?? JSON.stringify(raw);
-      else raw = String(raw ?? "");
-    }
-    const normalized = raw.trim().toUpperCase();
+    const result = await runAIWithRetry(env, messages, 0, 32, MODEL, { fallback: true, scope: "bot" });
+    const normalized = String(result.reply || "").trim().toUpperCase();
     if (/\bHANDOFF\b/.test(normalized) && !/\bNORMAL\b/.test(normalized)) return true;
     if (/\bNORMAL\b/.test(normalized) && !/\bHANDOFF\b/.test(normalized)) return false;
-
-    // One format-repair retry if the model did not follow the one-token contract.
-    result = await env.AI.run(MODEL, {
-      messages: [
-        { role: "system", content: "Return exactly HANDOFF if the user's intent is to reach or speak personally with the human account owner/operator; otherwise return exactly NORMAL. Judge meaning and conversation context across any language or dialect. No keyword list. Output one token only." },
-        ...context,
-        { role: "user", content: String(userText || "").slice(0, 1800) }
-      ],
-      max_tokens: 8,
-      temperature: 0
-    });
-    raw = result?.response ?? result?.choices?.[0]?.message?.content ??
-      result?.result?.response ?? result?.output ?? "";
-    if (typeof raw !== "string") {
-      if (raw && typeof raw === "object") raw = raw.text ?? raw.content ?? JSON.stringify(raw);
-      else raw = String(raw ?? "");
-    }
-    const retry = raw.trim().toUpperCase();
-    if (/\bHANDOFF\b/.test(retry) && !/\bNORMAL\b/.test(retry)) return true;
-    if (/\bNORMAL\b/.test(retry) && !/\bHANDOFF\b/.test(retry)) return false;
-    console.error("Handoff classifier returned an unrecognized result:", safeString(retry, 120));
+    console.error("Handoff classifier returned an unrecognized result:", safeString(normalized, 120));
   } catch (error) {
     console.error("Handoff intent classification failed:", safeString(error?.message || error, 400));
   }
-  // Fail closed on AI/service failure; never substitute brittle phrase matching.
   return false;
 }
 function assistantControlKeyboard(paused = false) {
@@ -277,7 +246,6 @@ function buildBotOnlyInstructions(profile, instructions) {
 }
 
 async function aiReply(env, conversationId, userId, userText, business = false, groupId = null) {
-  if (!env.AI?.run) throw new Error("Workers AI binding AI is missing");
 const scope = business ? "business" : "bot";
 
 const [history, config, instructions, botProfile, botInstructions] = await Promise.all([
@@ -305,7 +273,7 @@ const selectedModel = groupModelRow?.setting_value || config.model;
     { role: "system", content: system },
     ...history,
     { role: "user", content: userText }
-  ], Number.isFinite(temperature) ? temperature : undefined, Number(config.max_tokens || 2048), ALLOWED_AI_MODELS.includes(selectedModel) ? selectedModel : MODEL);
+  ], Number.isFinite(temperature) ? temperature : undefined, Number(config.max_tokens || 2048), ALLOWED_AI_MODELS.includes(selectedModel) ? selectedModel : MODEL, { fallback: true, scope: "bot" });
   await Promise.all([
   (async () => {
     await saveMessage(env, conversationId, "user", userText);
