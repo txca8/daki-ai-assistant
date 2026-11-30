@@ -311,7 +311,20 @@ if (business) {
       await tg(env, "sendChatAction", { chat_id: chatId, action: "typing", ...(connectionId ? { business_connection_id: connectionId } : {}) });
       await new Promise(resolve => setTimeout(resolve, typingDelay * 1000));
     }
-    const parsed = await aiReply(env, conversation.id, actorId, messageText, business, (!business && isGroup) ? chatId : null);
+    // Bot-only typing indicator: renew Telegram's short-lived typing status
+    // throughout AI generation. Business behavior above remains unchanged.
+    let botTypingTimer = null;
+    if (!business) {
+      const sendTyping = () => tg(env, "sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+      await sendTyping();
+      botTypingTimer = setInterval(sendTyping, 4000);
+    }
+    let parsed;
+    try {
+      parsed = await aiReply(env, conversation.id, actorId, messageText, business, (!business && isGroup) ? chatId : null);
+    } finally {
+      if (botTypingTimer !== null) clearInterval(botTypingTimer);
+    }
     const answer = String(parsed.reply || "").trim();
     const parts = splitAnswerCoherently(answer, 2800);
     if (!parts.length) throw new Error("DAKI returned an empty answer");
