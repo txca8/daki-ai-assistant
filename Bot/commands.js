@@ -86,7 +86,7 @@ export function parseCommand(input, botUsername = "DakiSchuleBot") {
 export async function ensureTelegramCommands(env, { VERSION, tg, safeString }) {
   // Install localized command descriptions for the bot's default, private and group menus.
   // Telegram command tokens themselves must remain lowercase Latin names; only descriptions localize.
-  const stateKey = `telegram_commands_${VERSION}_scopes_v4`;
+  const stateKey = `telegram_commands_${VERSION}_scopes_v5_cleanup`;
   const existing = await env.DB.prepare(
     "SELECT state_value FROM system_daki_state WHERE system_scope='bot' AND state_key=?"
   ).bind(stateKey).first();
@@ -112,6 +112,12 @@ export async function ensureTelegramCommands(env, { VERSION, tg, safeString }) {
           throw new Error(`Invalid Telegram command definition: ${item.command}`);
         }
       }
+      // Clear the legacy Telegram command menu for this scope/language first,
+      // then install only the current commands (start and bot).
+      const clearPayload = { commands: [], scope };
+      if (language !== "ar") clearPayload.language_code = language;
+      await tg(env, "setMyCommands", clearPayload);
+
       const payload = { commands, scope };
       if (language !== "ar") payload.language_code = language;
       await tg(env, "setMyCommands", payload);
