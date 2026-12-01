@@ -74,6 +74,12 @@ export function createMessageHandler(deps) {
   }
 
   const command = parseCommand(messageText, BOT_USERNAME);
+  // Count each private user once, only after their first /start. Repeated /start updates metadata, not totals.
+  if (!business && !isGroup && command?.name === "start") {
+    await env.DB.prepare(`INSERT INTO system_bot_registrations(user_id,username,first_name)
+      VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name,last_start_at=CURRENT_TIMESTAMP`)
+      .bind(actorId,msg.from.username || null,msg.from.first_name || null).run();
+  }
   if (business && actorId === OWNER_ID && !command && scopedReplyConfig.stop_on_manual_reply !== "0") {
     const ownerTools = await env.DB.prepare("SELECT command_name FROM system_custom_commands WHERE system_scope='business' AND category='tools' AND enabled=1").all();
     const isOwnerTool = (ownerTools.results || []).some(rule=>messageText.toLocaleLowerCase().startsWith(String(rule.command_name).toLocaleLowerCase()));
