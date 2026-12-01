@@ -580,7 +580,12 @@ async function processPanelPending(env,msg) {
     if(!groupText || groupText.startsWith("/")) return true;
     await env.DB.prepare(`INSERT INTO system_group_instructions(chat_id,instruction,created_by,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(chat_id) DO UPDATE SET instruction=excluded.instruction,created_by=excluded.created_by,updated_at=CURRENT_TIMESTAMP`).bind(String(pending.chat_id),groupText,userId).run();
     await clearPanelPending(env,userId);
-    await sendMessage(env,msg.chat.id,`◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\nأهلاً ${msg.from.first_name||""}\n• تم وضع التعليمات الجديدة ✓\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈`,{reply_markup:{inline_keyboard:[[{text:"حذف التعليمات",callback_data:`group:delete:${pending.chat_id}`}]]}});
+    const confirmation = `تم حفظ تعليمات المجموعة ✓`;
+    const savedKeyboard={inline_keyboard:[[{text:"إظهار التعليمات",callback_data:`group:show:${pending.chat_id}`},{text:"حذف التعليمات",callback_data:`group:delete:${pending.chat_id}`}],[{text:"رجوع",callback_data:`group:back:${pending.chat_id}`}]]};
+    if (pending.panel_message_id) {
+      try { await tg(env,"editMessageText",{chat_id:pending.chat_id,message_id:pending.panel_message_id,text:confirmation,reply_markup:savedKeyboard}); } catch (_) {}
+    }
+    await sendMessage(env,msg.chat.id,confirmation,{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true},reply_markup:savedKeyboard});
     return true;
   }
   if(userId!==OWNER_ID && !(await getAdmin(env,userId))) return false;
@@ -596,7 +601,7 @@ async function processPanelPending(env,msg) {
   if(pending.type==="group_instruction") {
     await env.DB.prepare(`INSERT INTO system_group_instructions(chat_id,instruction,created_by,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(chat_id) DO UPDATE SET instruction=excluded.instruction,created_by=excluded.created_by,updated_at=CURRENT_TIMESTAMP`).bind(String(pending.chat_id),value,userId).run();
     await clearPanelPending(env,userId);
-    await sendMessage(env,pending.chat_id,`◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\nأهلاً ${msg.from.first_name||""}\n• تم وضع التعليمات الجديدة ✓\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈`,{reply_markup:{inline_keyboard:[[{text:"حذف التعليمات",callback_data:`group:delete:${pending.chat_id}`}]]}});
+    await sendMessage(env,pending.chat_id,"تم حفظ تعليمات المجموعة ✓",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true},reply_markup:{inline_keyboard:[[{text:"إظهار التعليمات",callback_data:`group:show:${pending.chat_id}`},{text:"حذف التعليمات",callback_data:`group:delete:${pending.chat_id}`}]]}});
     return true;
   }
   let out="";
@@ -643,7 +648,7 @@ async function handleGroupCommandsText(env,msg) {
   if(!/^(?:الأوامر|الاوامر)$/u.test(String(msg.text||"").trim())) return false;
   const allowed=await groupAdmin(env,msg.chat.id,msg.from.id);
   if(!allowed) return true;
-  await sendMessage(env,msg.chat.id,`◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\nأهلاً ${msg.from.first_name||""}\n• إليك الأوامر المتاحة للمجموعة.\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈`,{reply_markup:{inline_keyboard:[[{text:"إضافة تعليمات",callback_data:`group:add:${msg.chat.id}`},{text:"إظهار التعليمات",callback_data:`group:show:${msg.chat.id}`}],[{text:"حذف التعليمات",callback_data:`group:delete:${msg.chat.id}`}]]}});
+  await sendMessage(env,msg.chat.id,`◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\nأهلاً ${msg.from.first_name||""}\n• إليك إدارة تعليمات المجموعة.\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈`,{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true},reply_markup:{inline_keyboard:[[{text:"إضافة تعليمات",callback_data:`group:add:${msg.chat.id}`},{text:"إظهار التعليمات",callback_data:`group:show:${msg.chat.id}`}],[{text:"حذف التعليمات",callback_data:`group:delete:${msg.chat.id}`}]]}});
   return true;
 }
 async function handleGroupWelcome(env,msg) {
@@ -660,18 +665,27 @@ async function handleGroupWelcome(env,msg) {
 }
 async function processGroupPanelCallback(env,query,data) {
   const parts=data.split(":"); const action=parts[1]; const chatId=parts[2]; const actor=String(query?.from?.id||"");
+  const message=query?.message; const messageId=message?.message_id;
   if(!chatId || !(await groupAdmin(env,chatId,actor))) { await answerCallback(env,query.id,"هذا الزر للمشرفين فقط."); return true; }
   await answerCallback(env,query.id);
-  if(action==="add") { await setPanelPending(env,actor,{type:"group_instruction",chat_id:chatId}); await sendMessage(env,chatId,"أرسل التعليمات الجديدة الآن."); return true; }
-  if(action==="show") { const row=await env.DB.prepare("SELECT instruction FROM system_group_instructions WHERE chat_id=?").bind(chatId).first(); await sendMessage(env,chatId,row?.instruction||"لا توجد تعليمات للمجموعة."); return true; }
-  if(action==="delete") { await env.DB.prepare("DELETE FROM system_group_instructions WHERE chat_id=?").bind(chatId).run(); await sendMessage(env,chatId,"تم حذف تعليمات المجموعة."); return true; }
+  const edit = async (text, keyboard) => {
+    if (!messageId) return false;
+    try { await tg(env,"editMessageText",{chat_id:chatId,message_id:messageId,text,reply_markup:keyboard}); return true; }
+    catch (e) { if (/message is not modified/i.test(String(e?.message||e))) return true; throw e; }
+  };
+  const mainKeyboard={inline_keyboard:[[{text:"إضافة تعليمات",callback_data:`group:add:${chatId}`},{text:"إظهار التعليمات",callback_data:`group:show:${chatId}`}],[{text:"حذف التعليمات",callback_data:`group:delete:${chatId}`}]]};
+  if(action==="add") { await setPanelPending(env,actor,{type:"group_instruction",chat_id:chatId,panel_message_id:messageId}); await edit("أرسل التعليمات الجديدة الآن، وسأحفظها عند وصول رسالتك.",{inline_keyboard:[[{text:"إلغاء",callback_data:`group:back:${chatId}`}]]}); return true; }
+  if(action==="show") { const row=await env.DB.prepare("SELECT instruction FROM system_group_instructions WHERE chat_id=?").bind(chatId).first(); await edit(row?.instruction||"لا توجد تعليمات محفوظة للمجموعة.", {inline_keyboard:[[{text:"رجوع",callback_data:`group:back:${chatId}`}]]}); return true; }
+  if(action==="delete") { await env.DB.prepare("DELETE FROM system_group_instructions WHERE chat_id=?").bind(chatId).run(); await edit(`تم حذف تعليمات المجموعة.\n\nيمكنك استعادتها بإضافة تعليمات جديدة.`,{inline_keyboard:[[{text:"استعادة التعليمات",callback_data:`group:add:${chatId}`}],[{text:"رجوع",callback_data:`group:back:${chatId}`}]]}); return true; }
+  if(action==="back") { await clearPanelPending(env,actor); await edit("إدارة تعليمات المجموعة",mainKeyboard); return true; }
   if(action==="model") {
     const rows=ALLOWED_AI_MODELS.map((m,i)=>[{text:modelLabel(m),callback_data:`group:setmodel:${chatId}:${i}`}]);
-    await sendMessage(env,chatId,"اختر نموذج المجموعة:",{reply_markup:{inline_keyboard:rows}}); return true;
+    await edit("اختر نموذج المجموعة:",{inline_keyboard:[...rows,[ {text:"رجوع",callback_data:`group:back:${chatId}`} ]]}); return true;
   }
-  if(action==="setmodel") { const index=Number(parts[3]); const model=ALLOWED_AI_MODELS[index]; if(!model) return true; await env.DB.prepare("INSERT INTO system_group_settings(system_scope,chat_id,setting_key,setting_value,updated_by) VALUES('bot',?,'model',?,?) ON CONFLICT(system_scope,chat_id,setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_by=excluded.updated_by").bind(chatId,model,actor).run(); await sendMessage(env,chatId,`تم تعيين نموذج المجموعة: ${modelLabel(model)}.`); return true; }
+  if(action==="setmodel") { const index=Number(parts[3]); const model=ALLOWED_AI_MODELS[index]; if(!model) return true; await env.DB.prepare("INSERT INTO system_group_settings(system_scope,chat_id,setting_key,setting_value,updated_by) VALUES('bot',?,'model',?,?) ON CONFLICT(system_scope,chat_id,setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_by=excluded.updated_by").bind(chatId,model,actor).run(); await edit(`تم تعيين نموذج المجموعة: ${modelLabel(model)}.`,{inline_keyboard:[[{text:"رجوع",callback_data:`group:back:${chatId}`}]]}); return true; }
   return true;
 }
+
 async function handlePanelCallback(env,query,data) {
   const actor=String(query?.from?.id||"");
   if(actor!==OWNER_ID && !(await getAdmin(env,actor))) { await answerCallback(env,query.id,"غير مصرح لك."); return true; }
@@ -785,7 +799,7 @@ async function handleCallback(env, query) {
     }
     return;
   }
-  if (data.startsWith("adm:") || data.startsWith("cmd:") || data.startsWith("hint:")) {
+  if (data.startsWith("cmd:") || data.startsWith("hint:")) {
     if (actorId!==OWNER_ID && !(await getAdmin(env,actorId))) { await answerCallback(env,query.id,"غير مصرح لك."); return; }
     await answerCallback(env,query.id,"تم استبدال لوحة الأوامر.");
     if(message?.chat?.id && message?.message_id) {
