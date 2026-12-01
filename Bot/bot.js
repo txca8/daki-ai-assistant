@@ -419,11 +419,11 @@ function mainPanelKeyboard() {
 function categoryKeyboard(category) {
   const map = {
     control: [["الحالة", "cmd:dakistatus"], ["إيقاف الردود", "cmd:dakioff"], ["تشغيل الردود", "cmd:dakion"]],
-    users: [["عدد المستخدمين", "cmd:users"], ["المحظورون", "cmd:blocked"], ["مسح ذاكرة مستخدم", "hint:forget"]],
+    users: [["إحصائيات المستخدمين", "cmd:users"], ["المحظورون", "cmd:blocked"], ["مسح ذاكرة مستخدم", "hint:forget"]],
     moderation: [["المحظورون", "cmd:blocked"], ["آخر التحذيرات", "cmd:warnings"], ["تعليمات الحظر", "hint:moderation"]],
     ai: [["معلومات الذكاء", "cmd:aiinfo"], ["التعليمات", "cmd:instructions"], ["إضافة تعليمة", "hint:addinstruction"], ["مسح ذاكرتك", "cmd:clearmemory"]],
     admins: [["المشرفون", "cmd:admins"], ["إضافة مشرف", "hint:addadmin"], ["إزالة مشرف", "hint:removeadmin"]],
-    groups: [["المجموعات", "cmd:groups"], ["إعداد المجموعات", "hint:groups"]],
+    groups: [["إحصائيات المجموعات", "cmd:groups"], ["إعداد المجموعات", "hint:groups"]],
     stats: [["الإحصائيات", "cmd:stats"], ["اليوم", "cmd:today"], ["أسبوع", "cmd:weekly"], ["الأكثر نشاطاً", "cmd:topusers"]],
     maintenance: [["فحص", "cmd:health"], ["نسخة احتياطية", "cmd:backup"], ["الأخطاء", "cmd:errors"], ["الإصدار", "cmd:version"]]
   };
@@ -768,6 +768,23 @@ async function handleCallback(env, query) {
   if (!query?.id) return;
   if (data.startsWith("panel:")) { if (await handlePanelCallback(env,query,data)) return; }
   if (data.startsWith("group:")) { if (await processGroupPanelCallback(env,query,data)) return; }
+  if (data === "cmd:users" || data === "cmd:groups") {
+    if (actorId!==OWNER_ID && !(await getAdmin(env,actorId))) { await answerCallback(env,query.id,"غير مصرح لك."); return; }
+    await answerCallback(env,query.id);
+    if (!message?.chat?.id || !message?.message_id) { await answerCallback(env,query.id,"تعذر تحديد رسالة اللوحة."); return; }
+    if (data === "cmd:users") {
+      const count=await env.DB.prepare("SELECT COUNT(*) n FROM system_users WHERE system_scope='bot'").first();
+      const rows=await env.DB.prepare(`SELECT u.user_id,COALESCE(s.n,0) n,u.first_name,u.username FROM system_users u LEFT JOIN (SELECT user_id,SUM(quantity) n FROM system_usage_stats WHERE system_scope='bot' AND event_type='private_message' GROUP BY user_id) s ON s.user_id=u.user_id WHERE u.system_scope='bot' ORDER BY n DESC, u.last_seen DESC LIMIT 10`).all();
+      const top=(rows.results||[]).map((r,i)=>`${i+1}. ${r.first_name|| (r.username?"@"+r.username:r.user_id)} — ${r.n||0}`).join("\n")||"لا توجد بيانات.";
+      await tg(env,"editMessageText",{chat_id:chatId,message_id:message.message_id,text:`إحصائيات المستخدمين\nإجمالي المستخدمين: ${count?.n||0}\n\nأفضل 10 مستخدمين تفاعلاً (رسائل الخاص):\n${top}`,reply_markup:{inline_keyboard:[[{text:"رجوع",callback_data:"adm:home"}]]}});
+    } else {
+      const count=await env.DB.prepare("SELECT COUNT(*) n FROM system_groups WHERE system_scope='bot'").first();
+      const rows=await env.DB.prepare(`SELECT g.chat_id,g.title,COALESCE(SUM(u.quantity),0) n FROM system_groups g LEFT JOIN system_group_usage_stats u ON u.chat_id=g.chat_id WHERE g.system_scope='bot' GROUP BY g.chat_id ORDER BY n DESC LIMIT 10`).all();
+      const top=(rows.results||[]).map((r,i)=>`${i+1}. ${r.title||r.chat_id} — ${r.n||0}`).join("\n")||"لا توجد بيانات تفاعل بعد.";
+      await tg(env,"editMessageText",{chat_id:chatId,message_id:message.message_id,text:`إحصائيات المجموعات\nإجمالي المجموعات: ${count?.n||0}\n\nأفضل 10 مجموعات تفاعلاً (رسائل مسجلة):\n${top}`,reply_markup:{inline_keyboard:[[{text:"رجوع",callback_data:"adm:home"}]]}});
+    }
+    return;
+  }
   if (data.startsWith("adm:") || data.startsWith("cmd:") || data.startsWith("hint:")) {
     if (actorId!==OWNER_ID && !(await getAdmin(env,actorId))) { await answerCallback(env,query.id,"غير مصرح لك."); return; }
     await answerCallback(env,query.id,"تم استبدال لوحة الأوامر.");
