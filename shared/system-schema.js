@@ -120,6 +120,19 @@ export const ADDITIONAL_SCHEMA = [
     chat_id TEXT NOT NULL, event_date TEXT NOT NULL, quantity INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(chat_id,event_date)
   )`,
+  `CREATE TABLE IF NOT EXISTS system_bot_registrations (
+    user_id TEXT PRIMARY KEY, username TEXT, first_name TEXT,
+    registered_at TEXT DEFAULT CURRENT_TIMESTAMP, last_start_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `INSERT OR IGNORE INTO system_bot_registrations(user_id,registered_at,last_start_at)
+    SELECT DISTINCT user_id,MIN(created_at),MAX(created_at) FROM system_welcome_events
+    WHERE system_scope='bot' AND connection_id='|welcome-bot-admin-v1' GROUP BY user_id`,
+  `CREATE TABLE IF NOT EXISTS system_blocked_users (
+    system_scope TEXT NOT NULL CHECK(system_scope IN ('business','bot')),
+    user_id TEXT NOT NULL, username TEXT, first_name TEXT,
+    is_blocked INTEGER NOT NULL DEFAULT 1, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(system_scope,user_id)
+  )`,
   `CREATE TABLE IF NOT EXISTS system_broadcast_jobs (
     id TEXT PRIMARY KEY, system_scope TEXT NOT NULL CHECK(system_scope IN ('business','bot')),
     message_text TEXT NOT NULL, created_by TEXT NOT NULL,
