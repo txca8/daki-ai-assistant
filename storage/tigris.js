@@ -67,7 +67,14 @@ export async function getScopedTigrisObject(env, scope, ownerType, ownerId, file
 }
 export async function deleteScopedTigrisObject(env, scope, ownerType, ownerId, fileId) {
   const key = scopedObjectKey(scope, ownerType, ownerId, fileId);
-  const object = await headTigrisObject(env, key);
+  let object;
+  try {
+    object = await headTigrisObject(env, key);
+  } catch (error) {
+    const status = Number(error?.$metadata?.httpStatusCode || error?.statusCode || error?.status || 0);
+    if (status === 404 || /not.?found|nosuchkey/i.test(String(error?.name || error?.message || ""))) return true;
+    throw error;
+  }
   if (object.metadata?.system_scope !== scope || object.metadata?.owner_type !== ownerType || object.metadata?.owner_id !== String(ownerId) || object.metadata?.file_id !== String(fileId)) {
     throw new Error('Stored object ownership metadata does not match the requested owner');
   }
