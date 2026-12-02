@@ -63,7 +63,11 @@ test("MongoDB knowledge operations require explicit system scope", () => {
 });
 
 test("Qdrant deletion and backup are scope-filtered", () => {
-  assert.match(qdrant, /Deleting Qdrant knowledge requires an explicit system scope/);
+  assert.match(
+    qdrant,
+    /Deleting Qdrant knowledge requires an explicit system scope/
+  );
+
   assert.match(qdrant, /key:\s*['"]system_scope['"]/);
   assert.match(qdrant, /payload\.system_scope !== scope/);
 });
@@ -82,8 +86,16 @@ test("Central system schema declares scoped tables", () => {
 });
 
 test("Tigris file operations require scope and owner identity", () => {
-  assert.match(tigrisWorker, /scope,\s*owner_type,\s*owner_id,\s*file_id/);
-  assert.match(tigrisWorker, /!\["bot",\s*"business"\]\.includes\(scope\)/);
+  assert.match(tigrisWorker, /url\.searchParams\.get\("scope"\)/);
+  assert.match(tigrisWorker, /url\.searchParams\.get\("owner_type"\)/);
+  assert.match(tigrisWorker, /url\.searchParams\.get\("owner_id"\)/);
+  assert.match(tigrisWorker, /url\.searchParams\.get\("file_id"\)/);
+
+  assert.match(
+    tigrisWorker,
+    /!\["bot",\s*"business"\]\.includes\(scope\)/
+  );
+
   assert.match(tigrisWorker, /getScopedTigrisObject/);
   assert.match(tigrisWorker, /putScopedTigrisObject/);
 });
