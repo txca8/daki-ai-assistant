@@ -4,13 +4,15 @@ import BusinessWorker from "./Business/business.js";
 import { purgeExpiredTursoGroupMemory } from "./database/turso.js";
 import {
   purgeExpiredNeonMessageClaims,
-  purgeExpiredBusinessMessages
+  purgeExpiredBusinessMessages,
+  purgeExpiredBotMessages
 } from "./database/neon.js";
 import { upsertKnowledgeEntry, deleteKnowledgeEntry, retryPendingKnowledgeVectorDeletes, retryPendingKnowledgeVectorUpserts } from "./shared/knowledge-context.js";
 import { testConfiguredServices } from "./config/services.js";
 import { rememberLongTermFact, forgetLongTermFact, listLongTermMemories } from "./memory/memory-manager.js";
 import { getScopedTigrisObject, putScopedTigrisObject, deleteScopedTigrisObject } from "./storage/tigris.js";
-import { upsertFileMetadata, deleteFileMetadata } from "./database/supabase.js";
+import { upsertFileMetadata, deleteFileMetadata, purgeExpiredSupabaseUsageEvents, listExpiredFileMetadata } from "./database/supabase.js";
+import { purgeExpiredD1OperationalData } from "./database/d1.js";
 
 // Root entry point: webhook validation and routing only.
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -64,6 +66,11 @@ export default {
         )
       );
 
+      // Bot private messages expire individually after 30 days.
+      ctx.waitUntil(purgeExpiredBotMessages(env).then(deleted => {
+        if (deleted) console.log("Bot private-message cleanup:", deleted);
+      }).catch(error => console.error("Bot message cleanup failed:", String(error?.message || error).slice(0, 240))));
+
       // Telegram Business: keep only the latest 20 messages per conversation,
       // and delete messages older than 7 days. Ordinary Bot history is untouched.
       ctx.waitUntil(
@@ -93,6 +100,35 @@ export default {
           if (result.attempted) console.log("Qdrant vector indexing retry:", JSON.stringify(result));
         }).catch(error => console.error("Qdrant indexing retry failed:", String(error?.message || error).slice(0, 300))));
       }
+    }
+
+    if (env?.SUPABASE_URL && env?.SUPABASE_SECRET_KEY) {
+      ctx.waitUntil(purgeExpiredSupabaseUsageEvents(env).then(deleted => {
+        if (deleted) console.log("Supabase usage-event cleanup:", deleted);
+      }).catch(error => console.error("Supabase usage cleanup failed:", String(error?.message || error).slice(0, 260))));
+
+      if (env?.TIGRIS_ENDPOINT && env?.TIGRIS_BUCKET && env?.TIGRIS_ACCESS_KEY_ID && env?.TIGRIS_SECRET_ACCESS_KEY) {
+        ctx.waitUntil((async () => {
+        const expired = await listExpiredFileMetadata(env, 100);
+        let deleted = 0;
+        for (const file of expired) {
+          try {
+            await deleteScopedTigrisObject(env, file.system_scope, file.owner_type, file.owner_id, file.file_id);
+            await deleteFileMetadata(env, file.system_scope, file.file_id, file.owner_type, file.owner_id);
+            deleted++;
+          } catch (error) {
+            console.error("Tigris expired-file cleanup failed:", String(error?.message || error).slice(0, 220));
+          }
+        }
+        if (deleted) console.log("Tigris expired files deleted:", deleted);
+        })().catch(error => console.error("Tigris retention cleanup failed:", String(error?.message || error).slice(0, 260))));
+      }
+    }
+
+    if (env?.DB) {
+      ctx.waitUntil(purgeExpiredD1OperationalData(env).then(deleted => {
+        if (deleted) console.log("D1 operational retention cleanup:", deleted);
+      }).catch(error => console.error("D1 retention cleanup failed:", String(error?.message || error).slice(0, 260))));
     }
   },
 
