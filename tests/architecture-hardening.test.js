@@ -37,10 +37,12 @@ test("Group memory expires exactly 30 days after creation", () => {
   const expiry = new Date("2026-01-31T12:00:00.000Z");
 
   assert.equal(getMemoryExpiry(created).getTime(), expiry.getTime());
+
   assert.equal(
     isMemoryExpired(created, new Date(expiry.getTime() - 1)),
     false
   );
+
   assert.equal(isMemoryExpired(created, expiry), true);
 });
 
@@ -56,7 +58,7 @@ test("Memory expiry is based on creation time, not update time", () => {
   );
 });
 
-test("Turso reads only recent group messages", () => {
+test("Turso reads only recent group messages", async () => {
   assert.match(
     tursoSource,
     /created_at > strftime\('%Y-%m-%dT%H:%M:%fZ','now','-30 days'\)/
