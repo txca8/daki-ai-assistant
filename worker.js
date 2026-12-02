@@ -140,6 +140,38 @@ export default {
       ctx.waitUntil(runCleanup("Cloudflare D1 operational data", async () => ({
         deleted: await purgeExpiredD1OperationalData(env)
       })));
+      if (env?.TELEGRAM_BOT_TOKEN) {
+        ctx.waitUntil(runCleanup("Bot group scheduled alerts", async () => {
+          await env.DB.prepare(`CREATE TABLE IF NOT EXISTS system_group_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, system_scope TEXT NOT NULL CHECK(system_scope='bot'),
+            chat_id TEXT NOT NULL, content TEXT NOT NULL, interval_hours INTEGER NOT NULL CHECK(interval_hours>=10),
+            next_run_at TEXT NOT NULL, created_by TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+          )`).run();
+          const now = new Date().toISOString();
+          const due = await env.DB.prepare(`SELECT id,chat_id,content,interval_hours FROM system_group_alerts
+            WHERE system_scope='bot' AND enabled=1 AND next_run_at<=? ORDER BY next_run_at LIMIT 25`).bind(now).all();
+          let sent=0,failed=0;
+          for (const alert of (due.results||[])) {
+            // Claim by moving the next run before sending, avoiding duplicate posts
+            // if two scheduled invocations overlap.
+            const next = new Date(Date.now()+Math.max(10,Number(alert.interval_hours)||10)*3600000).toISOString();
+            const claim = await env.DB.prepare(`UPDATE system_group_alerts SET next_run_at=?
+              WHERE id=? AND system_scope='bot' AND enabled=1 AND next_run_at<=?`).bind(next,alert.id,now).run();
+            if (!Number(claim.meta?.changes||0)) continue;
+            try {
+              const response=await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,{
+                method:"POST",headers:{"content-type":"application/json"},
+                body:JSON.stringify({chat_id:alert.chat_id,text:String(alert.content||"").slice(0,4000)})
+              });
+              const result=await response.json().catch(()=>({}));
+              if(!response.ok||!result.ok) throw new Error(result.description||`Telegram ${response.status}`);
+              sent++;
+            } catch(error) { failed++; console.error("DAKI_GROUP_ALERT",JSON.stringify({id:alert.id,chat_id:alert.chat_id,error:String(error?.message||error).slice(0,180)})); }
+          }
+          return {due:(due.results||[]).length,sent,failed};
+        }));
+      }
     }
   },
 
