@@ -247,6 +247,28 @@ export async function purgeExpiredBusinessMessages(env, limit = 1000) {
   return rows.length;
 }
 
+// Bot private conversations: delete each message 30 days after its own creation.
+// Business has its separate 7-day / latest-20 policy above.
+export async function purgeExpiredBotMessages(env, limit = 2000) {
+  const safeLimit = Math.max(1, Math.min(5000, Math.trunc(Number(limit) || 2000)));
+  const sql = getSql(env);
+  const rows = await sql`WITH expired AS (
+    SELECT messages.id
+    FROM daki_private_messages messages
+    INNER JOIN daki_private_conversations conversations
+      ON conversations.id = messages.conversation_id
+    WHERE conversations.system_scope = 'bot'
+      AND messages.created_at < NOW() - INTERVAL '30 days'
+    ORDER BY messages.created_at ASC
+    LIMIT ${safeLimit}
+  )
+  DELETE FROM daki_private_messages messages
+  USING expired
+  WHERE messages.id = expired.id
+  RETURNING messages.id`;
+  return rows.length;
+}
+
 // Atomically claim a Telegram message before AI processing. Returns true only
 // for the invocation that acquired the lease; duplicate/concurrent deliveries stop.
 export async function purgeExpiredNeonMessageClaims(env, limit = 1000) {
