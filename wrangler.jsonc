@@ -6,7 +6,10 @@
   "compatibility_date": "2026-11-26",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
-  "triggers": { "crons": ["* * * * *"] },
+  "keep_vars": true,
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
   "ai": {
     "binding": "AI"
   },
