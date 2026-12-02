@@ -375,7 +375,8 @@ async function aiReply(env, conversationId, userId, userText, business = false, 
       ? Promise.resolve()
       : updateLearning(env, "bot", userId, userText, parsed.reply)
   ]);
-
+return parsed;
+}
 function welcomeMarker(connectionId) {
   // Refresh the normal bot welcome once without changing Telegram Business welcome history.
   return connectionId
