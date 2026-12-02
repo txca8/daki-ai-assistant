@@ -1,11 +1,31 @@
-
 // Shared data-routing helpers for the two isolated systems.
 // D1 is used only for operational controls and additive legacy imports here.
 import { loadScopedConfig } from "./system-settings.js";
 import { parseTursoConversationId } from "../database/memory-id.js";
-import { getNeonConversation, loadNeonHistory, saveNeonMessage, claimNeonTelegramMessage, isNeonConversationId } from "../database/neon.js";
-import { initializeTursoGroupMemory, saveTursoGroupMemory, loadTursoGroupMemory, importLegacyTursoGroupMemory, claimTursoTelegramMessage } from "../database/turso.js";
-import { upsertUserProfile, upsertGroupProfile, getUserProfile, getUserSettings, getGroupSettings, saveGroupSettings, getLearningProfile, upsertLearningProfile } from "../database/supabase.js";
+import {
+  getNeonConversation,
+  loadNeonHistory,
+  saveNeonMessage,
+  claimNeonTelegramMessage,
+  isNeonConversationId
+} from "../database/neon.js";
+import {
+  initializeTursoGroupMemory,
+  saveTursoGroupMemory,
+  loadTursoGroupMemory,
+  importLegacyTursoGroupMemory,
+  claimTursoTelegramMessage
+} from "../database/turso.js";
+import {
+  upsertUserProfile,
+  upsertGroupProfile,
+  getUserProfile,
+  getUserSettings,
+  getGroupSettings,
+  saveGroupSettings,
+  getLearningProfile,
+  upsertLearningProfile
+} from "../database/supabase.js";
 
 const HISTORY_LIMIT = 20;
 
@@ -129,9 +149,21 @@ async function getConversation(env, key, chatId, userId, connectionId, chatType)
   };
 }
 
-async function loadHistory(env, conversationId) {
+/**
+ * Load conversation history.
+ *
+ * The default remains 20 messages for the ordinary bot.
+ * Business callers can request 19 previous messages so the current
+ * incoming user message makes the complete AI context 20 messages.
+ */
+async function loadHistory(env, conversationId, limit = HISTORY_LIMIT) {
+  const requestedLimit = Math.trunc(Number(limit));
+  const safeLimit = Number.isFinite(requestedLimit)
+    ? Math.max(1, Math.min(HISTORY_LIMIT, requestedLimit))
+    : HISTORY_LIMIT;
+
   if (isNeonConversationId(conversationId)) {
-    return loadNeonHistory(env, conversationId);
+    return loadNeonHistory(env, conversationId, safeLimit);
   }
 
   const tursoRef = getTursoConversationRef(conversationId);
@@ -142,7 +174,7 @@ async function loadHistory(env, conversationId) {
         env,
         tursoRef.scope,
         tursoRef.groupId,
-        HISTORY_LIMIT
+        safeLimit
       )
     ).map(row => ({
       role: row.sender === "assistant" ? "assistant" : "user",
