@@ -151,7 +151,7 @@ test("MongoDB knowledge search requires a valid scoped query", async () => {
       "invalid",
       "test"
     ),
-    /Invalid knowledge scope/
+    /Knowledge search requires an explicit system_scope/
   );
 });
 
