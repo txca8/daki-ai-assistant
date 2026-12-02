@@ -101,7 +101,10 @@ test("Embedding inference remains disabled without explicit model", async () => 
 });
 
 test("Tigris requires HTTPS and complete credentials", () => {
-  assert.throws(() => getTigrisConfig({}), /TIGRIS_ENDPOINT/);
+  assert.throws(
+    () => getTigrisConfig({}),
+    /Tigris is not configured/
+  );
 
   const config = getTigrisConfig({
     TIGRIS_ENDPOINT: "https://t3.storage.dev",
