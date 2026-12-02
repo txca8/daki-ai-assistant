@@ -1,3 +1,5 @@
+import { getNeonUserHistory, deleteNeonUserConversations, deleteNeonUserLongTermMemories } from "../database/neon.js";
+import { countUserProfiles, getUserProfile, getUserUsage, getUsageSummary, getTopUsageEntities, getLearningProfile, deleteLearningProfile } from "../database/supabase.js";
 /* DAKI command control plane — extracted from verified v2.5.10. */
 
 export const ADMIN_CATEGORIES = [
@@ -231,24 +233,22 @@ async function executeCommand(env, msg, business, actorId, command, deps) {
         out = `إصدار DAKI: ${VERSION}\nCloudflare Worker يعيد التشغيل تلقائياً عند نشر إصدار جديد.`;
         break;
       case "users": {
-        const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM system_users WHERE system_scope='bot'").first();
-        out = `عدد المستخدمين المسجلين: ${row?.n ?? 0}`; break;
+        const count = await countUserProfiles(env, "bot");
+        out = `عدد المستخدمين المسجلين: ${count}`; break;
       }
       case "userinfo":
       case "searchuser": {
         if (!(await requirePerm("users"))) return denied(), true;
         if (!targetId) { out = "استخدم الأمر بالرد على المستخدم أو اكتب رقمه بعد الأمر."; break; }
-        const u = await env.DB.prepare("SELECT * FROM system_users WHERE system_scope='bot' AND user_id=?").bind(targetId).first();
-        out = u ? `المستخدم: ${u.first_name || "—"}\nID: ${u.user_id}\nUsername: @${u.username || "—"}\nاللغة: ${u.language || "—"}\nآخر نشاط: ${u.last_seen}` : "لم أعثر على هذا المستخدم.";
+        const u = await getUserProfile(env, "bot", targetId);
+        out = u ? `المستخدم: ${u.first_name || "—"}\nID: ${u.telegram_user_id}\nUsername: @${u.username || "—"}\nاللغة: ${u.language_code || "—"}\nآخر نشاط: ${u.last_seen_at || "—"}` : "لم أعثر على هذا المستخدم.";
         break;
       }
       case "userhistory": {
         if (!(await requirePerm("users"))) return denied(), true;
         if (!targetId) { out = "رد على رسالة المستخدم بالأمر /userhistory."; break; }
-        const c = await env.DB.prepare("SELECT id FROM conversations WHERE user_id=? AND (conversation_key LIKE 'bot:%' OR conversation_key LIKE 'chat:%') AND conversation_key NOT LIKE 'business:%' ORDER BY updated_at DESC LIMIT 1").bind(targetId).first();
-        if (!c) { out = "لا يوجد سجل محادثة."; break; }
-        const rows = await env.DB.prepare("SELECT sender,message_text,created_at FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 10").bind(c.id).all();
-        out = (rows.results || []).reverse().map(r => `${r.sender === "assistant" ? "DAKI" : "المستخدم"}: ${r.message_text}`).join("\n\n") || "السجل فارغ.";
+        const neonRows = await getNeonUserHistory(env, "bot", targetId, 10);
+        out = neonRows.map(r => `${r.sender === "assistant" ? "DAKI" : "المستخدم"}: ${r.message_text}`).join("\n\n") || "لا يوجد سجل محادثة.";
         break;
       }
       case "forgetuser":
@@ -256,14 +256,11 @@ async function executeCommand(env, msg, business, actorId, command, deps) {
         const id = name === "clearmemory" ? actorId : targetId;
         if (!id) { out = "رد على رسالة المستخدم بالأمر /forgetuser."; break; }
         if (id !== actorId && !owner && !(await requirePerm("users"))) return denied(), true;
-        const convs = await env.DB.prepare("SELECT id FROM conversations WHERE user_id=? AND (conversation_key LIKE 'bot:%' OR conversation_key LIKE 'chat:%') AND conversation_key NOT LIKE 'business:%'").bind(id).all();
-        for (const c of convs.results || []) {
-          await env.DB.prepare("DELETE FROM messages WHERE conversation_id=?").bind(c.id).run();
-        }
-        await env.DB.prepare("DELETE FROM conversations WHERE user_id=? AND (conversation_key LIKE 'bot:%' OR conversation_key LIKE 'chat:%') AND conversation_key NOT LIKE 'business:%'").bind(id).run();
-        await env.DB.prepare("DELETE FROM system_learning_profiles WHERE system_scope=\'bot\' AND user_id=?").bind(id).run();
+        await deleteNeonUserConversations(env, "bot", id);
+        await deleteNeonUserLongTermMemories(env, "bot", id);
+        await deleteLearningProfile(env, "bot", id);
         await audit(env, actorId, "forget_user", id);
-        out = "تم حذف سجل المحادثات وملف التعلم لهذا المستخدم من D1.";
+        out = "تم حذف سجل المحادثات والذاكرة طويلة الأمد وملف التعلم لهذا المستخدم.";
         break;
       }
       case "blocked": {
@@ -424,34 +421,35 @@ async function executeCommand(env, msg, business, actorId, command, deps) {
       case "monthly":
       case "topusers": {
         if (name === "topusers") {
-          const rows = await env.DB.prepare("SELECT user_id,SUM(quantity) n FROM system_usage_stats WHERE system_scope='bot' GROUP BY user_id ORDER BY n DESC LIMIT 10").all();
-          out = (rows.results || []).map((r,i) => `${i+1}. ${r.user_id}: ${r.n}`).join("\n") || "لا توجد بيانات.";
+          const rows = await getTopUsageEntities(env, "bot", "user", "private_message", null, 10);
+          out = rows.map((r,i) => `${i+1}. ${r.entity_id}: ${r.metric_value}`).join("\n") || "لا توجد بيانات.";
         } else {
-          const interval = name === "weekly" ? "-7 days" : name === "monthly" ? "-30 days" : "0 days";
-          const row = await env.DB.prepare(`SELECT COALESCE(SUM(quantity),0) messages,COUNT(DISTINCT user_id) users FROM system_usage_stats WHERE system_scope='bot' AND event_date >= date('now',?)`).bind(interval).first();
-          const total = await env.DB.prepare("SELECT COUNT(*) n FROM system_users WHERE system_scope='bot'").first();
-          out = `إحصائيات ${name}:\nالرسائل المسجلة: ${row?.messages || 0}\nالمستخدمون النشطون: ${row?.users || 0}\nإجمالي المستخدمين: ${total?.n || 0}`;
+          const days = name === "weekly" ? 7 : name === "monthly" ? 30 : 1;
+          const since = new Date(Date.now() - days * 86400000).toISOString();
+          const row = await getUsageSummary(env, "bot", since);
+          const total = await countUserProfiles(env, "bot");
+          out = `إحصائيات ${name}:\nالرسائل المسجلة: ${row.messages || 0}\nالمستخدمون النشطون: ${row.users || 0}\nإجمالي المستخدمين: ${total}`;
         }
         break;
       }
       case "userstats": {
         if (!(await requirePerm("users"))) return denied(), true;
         const id = targetId || actorId;
-        const user = await env.DB.prepare("SELECT user_id,username,first_name,last_seen FROM system_users WHERE system_scope='bot' AND user_id=?").bind(id).first();
-        const count = await env.DB.prepare("SELECT COALESCE(SUM(quantity),0) n FROM system_usage_stats WHERE system_scope='bot' AND user_id=?").bind(id).first();
-        const profile = await env.DB.prepare("SELECT total_exercises,progress_notes,updated_at FROM system_learning_profiles WHERE system_scope='bot' AND user_id=?").bind(id).first();
+        const user = await getUserProfile(env, "bot", id);
+        const count = await getUserUsage(env, "bot", id, "private_message");
+        const profile = await getLearningProfile(env, "bot", id);
         out = user ? `إحصائيات المستخدم ${id}
 الاسم: ${user.first_name || "—"}
 Username: ${user.username ? "@"+user.username : "—"}
-آخر نشاط: ${user.last_seen || "—"}
-عدد الأنشطة: ${count?.n || 0}
+آخر نشاط: ${user.last_seen_at || "—"}
+عدد الأنشطة: ${count || 0}
 تمارين مسجلة: ${profile?.total_exercises || 0}
 ملاحظات التعلم: ${profile?.progress_notes || "—"}` : "المستخدم غير مسجل.";
         break;
       }
       case "aistats": {
-        const row = await env.DB.prepare("SELECT COALESCE(SUM(quantity),0) n FROM system_usage_stats WHERE system_scope='bot' AND event_type='message'").first();
-        out = `طلبات المحادثة المسجلة: ${row?.n || 0}`; break;
+        const row = await getUsageSummary(env, "bot");
+        out = `طلبات المحادثة المسجلة: ${row.messages || 0}`; break;
       }
       case "errors": {
         const rows = await env.DB.prepare("SELECT error_type,error_message,created_at FROM system_error_logs WHERE system_scope='bot' ORDER BY id DESC LIMIT 10").all();
