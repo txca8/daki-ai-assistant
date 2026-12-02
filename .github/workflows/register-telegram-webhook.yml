@@ -1,0 +1,54 @@
+
+name: Register Telegram Webhook
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Register webhook
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          WORKER_URL: https://daki-ai-assistant.khtin157.workers.dev/
+        run: |
+          set -euo pipefail
+
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_WEBHOOK_SECRET" ]; then
+            echo "Required GitHub Secrets are missing."
+            exit 1
+          fi
+
+          RESPONSE=$(curl --silent --show-error \
+            --request POST \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
+            --data-urlencode "url=${WORKER_URL}" \
+            --data-urlencode "secret_token=${TELEGRAM_WEBHOOK_SECRET}")
+
+          echo "$RESPONSE" | jq '{ok, description}'
+
+          echo "$RESPONSE" | jq -e '.ok == true' > /dev/null
+
+      - name: Verify webhook
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          WORKER_URL: https://daki-ai-assistant.khtin157.workers.dev/
+        run: |
+          set -euo pipefail
+
+          INFO=$(curl --silent --show-error \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo")
+
+          echo "$INFO" | jq '.result | {
+            url,
+            pending_update_count,
+            last_error_message
+          }'
+
+          echo "$INFO" | jq -e --arg url "$WORKER_URL" \
+            '.ok == true and .result.url == $url' > /dev/null
