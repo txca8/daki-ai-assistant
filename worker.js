@@ -59,76 +59,87 @@ async function readBodyWithLimit(request, maxBytes) {
 
 export default {
   async scheduled(controller, env, ctx) {
+    // Structured cleanup logs are emitted even when zero records are deleted.
+    const runCleanup = async (service, task) => {
+      try {
+        const result = await task();
+        console.log("DAKI_CLEANUP", JSON.stringify({ service, status: "ok", ...result }));
+      } catch (error) {
+        console.error("DAKI_CLEANUP", JSON.stringify({
+          service,
+          status: "error",
+          error: String(error?.message || error).slice(0, 240)
+        }));
+      }
+    };
+
     if (env?.NEON_DATABASE_URL) {
-      ctx.waitUntil(
-        purgeExpiredNeonMessageClaims(env).catch(error =>
-          console.error("Neon message-claim cleanup failed:", String(error?.message || error).slice(0, 240))
-        )
-      );
-
-      // Bot private messages expire individually after 30 days.
-      ctx.waitUntil(purgeExpiredBotMessages(env).then(deleted => {
-        if (deleted) console.log("Bot private-message cleanup:", deleted);
-      }).catch(error => console.error("Bot message cleanup failed:", String(error?.message || error).slice(0, 240))));
-
-      // Telegram Business: keep only the latest 20 messages per conversation,
-      // and delete messages older than 7 days. Ordinary Bot history is untouched.
-      ctx.waitUntil(
-        purgeExpiredBusinessMessages(env).then(deleted => {
-          if (deleted) console.log("Business message cleanup:", deleted);
-        }).catch(error =>
-          console.error("Business message cleanup failed:", String(error?.message || error).slice(0, 240))
-        )
-      );
+      ctx.waitUntil(runCleanup("Neon message claims", async () => ({
+        deleted: await purgeExpiredNeonMessageClaims(env)
+      })));
+      ctx.waitUntil(runCleanup("Neon Bot private messages", async () => ({
+        deleted: await purgeExpiredBotMessages(env)
+      })));
+      ctx.waitUntil(runCleanup("Neon Business private messages", async () => ({
+        deleted: await purgeExpiredBusinessMessages(env)
+      })));
     }
 
     if (env?.TURSO_DATABASE_URL && env?.TURSO_AUTH_TOKEN) {
-      ctx.waitUntil(purgeExpiredTursoGroupMemory(env).then(result => {
-        if (result.deleted || result.failed) console.log("Turso group-memory expiry:", JSON.stringify(result));
-      }).catch(error => console.error("Turso memory expiry failed:", String(error?.message || error).slice(0, 300))));
+      ctx.waitUntil(runCleanup("Turso group memory", async () => {
+        const result = await purgeExpiredTursoGroupMemory(env);
+        return { deleted: result.deleted, failed: result.failed, queued: result.queued };
+      }));
     }
 
     if (env?.MONGODB_URI && env?.QDRANT_URL && env?.QDRANT_API_KEY) {
-      ctx.waitUntil(retryPendingKnowledgeVectorDeletes(env).then(result => {
-        if (result.attempted) console.log("Qdrant vector cleanup retry:", JSON.stringify(result));
-      }).catch(error => console.error("Qdrant cleanup retry failed:", String(error?.message || error).slice(0, 300))));
+      ctx.waitUntil(runCleanup("Qdrant pending vector deletes", async () => {
+        const result = await retryPendingKnowledgeVectorDeletes(env);
+        return { attempted: result.attempted || 0, remaining: result.remaining || 0 };
+      }));
 
-      // This path performs paid-capable embedding inference only when the owner
-      // has explicitly configured QDRANT_EMBEDDING_MODEL.
+      // Embedding inference remains disabled unless explicitly configured.
       if (env?.QDRANT_EMBEDDING_MODEL) {
-        ctx.waitUntil(retryPendingKnowledgeVectorUpserts(env).then(result => {
-          if (result.attempted) console.log("Qdrant vector indexing retry:", JSON.stringify(result));
-        }).catch(error => console.error("Qdrant indexing retry failed:", String(error?.message || error).slice(0, 300))));
+        ctx.waitUntil(runCleanup("Qdrant pending vector upserts", async () => {
+          const result = await retryPendingKnowledgeVectorUpserts(env);
+          return { attempted: result.attempted || 0, remaining: result.remaining || 0 };
+        }));
       }
     }
 
     if (env?.SUPABASE_URL && env?.SUPABASE_SECRET_KEY) {
-      ctx.waitUntil(purgeExpiredSupabaseUsageEvents(env).then(deleted => {
-        if (deleted) console.log("Supabase usage-event cleanup:", deleted);
-      }).catch(error => console.error("Supabase usage cleanup failed:", String(error?.message || error).slice(0, 260))));
+      ctx.waitUntil(runCleanup("Supabase usage events", async () => ({
+        deleted: await purgeExpiredSupabaseUsageEvents(env)
+      })));
 
       if (env?.TIGRIS_ENDPOINT && env?.TIGRIS_BUCKET && env?.TIGRIS_ACCESS_KEY_ID && env?.TIGRIS_SECRET_ACCESS_KEY) {
-        ctx.waitUntil((async () => {
-        const expired = await listExpiredFileMetadata(env, 100);
-        let deleted = 0;
-        for (const file of expired) {
-          try {
-            await deleteScopedTigrisObject(env, file.system_scope, file.owner_type, file.owner_id, file.file_id);
-            await deleteFileMetadata(env, file.system_scope, file.file_id, file.owner_type, file.owner_id);
-            deleted++;
-          } catch (error) {
-            console.error("Tigris expired-file cleanup failed:", String(error?.message || error).slice(0, 220));
+        ctx.waitUntil(runCleanup("Tigris expired files", async () => {
+          const expired = await listExpiredFileMetadata(env, 100);
+          let deleted = 0;
+          let failed = 0;
+          for (const file of expired) {
+            try {
+              await deleteScopedTigrisObject(env, file.system_scope, file.owner_type, file.owner_id, file.file_id);
+              await deleteFileMetadata(env, file.system_scope, file.file_id, file.owner_type, file.owner_id);
+              deleted++;
+            } catch (error) {
+              failed++;
+              console.error("DAKI_CLEANUP", JSON.stringify({
+                service: "Tigris individual file",
+                status: "error",
+                error: String(error?.message || error).slice(0, 200)
+              }));
+            }
           }
-        }
-        if (deleted) console.log("Tigris expired files deleted:", deleted);
-        })().catch(error => console.error("Tigris retention cleanup failed:", String(error?.message || error).slice(0, 260))));
+          return { found: expired.length, deleted, failed, batchLimit: 100 };
+        }));
       }
     }
 
     if (env?.DB) {
-      ctx.waitUntil(purgeExpiredD1OperationalData(env).then(deleted => {
-        if (deleted) console.log("D1 operational retention cleanup:", deleted);
-      }).catch(error => console.error("D1 retention cleanup failed:", String(error?.message || error).slice(0, 260))));
+      ctx.waitUntil(runCleanup("Cloudflare D1 operational data", async () => ({
+        deleted: await purgeExpiredD1OperationalData(env)
+      })));
     }
   },
 
