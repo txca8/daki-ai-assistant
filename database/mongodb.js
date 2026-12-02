@@ -1,3 +1,4 @@
+
 // MongoDB adapter for Cloudflare Workers using the official Node.js driver.
 // The Worker compatibility date enables nodejs_compat; connections are short-lived
 // per operation (a Durable Object can be added later if connection reuse is needed).
@@ -167,4 +168,4 @@ export async function recordKnowledgeVectorUpsertFailure(env, scope, sourceId, e
     { system_scope: scope, source_id: String(sourceId) },
     { $inc: { attempts: 1 }, $set: { last_error: String(error?.message || error).slice(0, 240), updated_at: new Date() } }
   ));
-    }
+}
