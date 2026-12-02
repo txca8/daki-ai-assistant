@@ -1,7 +1,61 @@
 import { getScopedConfigValue } from "../shared/system-settings.js";
+import { incrementUsageCounter, upsertFileMetadata } from "../database/supabase.js";
+import { putScopedTigrisObject, deleteScopedTigrisObject } from "../storage/tigris.js";
+function getTelegramAttachment(msg) {
+  if (msg?.document) return { kind: "document", file: msg.document, name: msg.document.file_name || `document_${msg.message_id}`, type: msg.document.mime_type || "application/octet-stream" };
+  if (Array.isArray(msg?.photo) && msg.photo.length) return { kind: "photo", file: msg.photo[msg.photo.length - 1], name: `photo_${msg.message_id}.jpg`, type: "image/jpeg" };
+  for (const kind of ["video", "animation", "audio", "voice", "video_note", "sticker"]) {
+    if (msg?.[kind]?.file_id) {
+      const item = msg[kind];
+      const fallback = `${kind}_${msg.message_id}${kind === "video" ? ".mp4" : kind === "audio" ? ".mp3" : ""}`;
+      return { kind, file: item, name: item.file_name || fallback, type: item.mime_type || (kind === "video" || kind === "animation" || kind === "video_note" ? "video/mp4" : kind === "photo" || kind === "sticker" ? "image/webp" : "application/octet-stream") };
+    }
+  }
+  return null;
+}
+
+async function storeTelegramAttachment(env, msg, scope, tg) {
+  const attachment = getTelegramAttachment(msg);
+  if (!attachment) return null;
+  const token = String(env?.TELEGRAM_BOT_TOKEN || "");
+  if (!token) throw new Error("Telegram bot token is unavailable for attachment retrieval");
+  const info = await tg(env, "getFile", { file_id: attachment.file.file_id });
+  if (!info?.file_path) throw new Error("Telegram did not return an attachment path");
+  if (Number(info.file_size || 0) > 5 * 1024 * 1024) throw new Error("Attachment exceeds DAKI's 5 MiB storage limit");
+  const response = await fetch(`https://api.telegram.org/file/bot${token}/${info.file_path}`);
+  if (!response.ok) throw new Error(`Telegram file download failed (${response.status})`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.byteLength || bytes.byteLength > 5 * 1024 * 1024) throw new Error("Attachment is empty or exceeds 5 MiB");
+  const ownerType = msg.chat.type === "private" ? "user" : "group";
+  const ownerId = ownerType === "user" ? String(msg.from.id) : String(msg.chat.id);
+  const stableBytes = new TextEncoder().encode(`${scope}:${msg.chat.id}:${msg.message_id}:${attachment.file.file_unique_id || attachment.file.file_id}`);
+  const stableDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", stableBytes)).slice(0, 16);
+  stableDigest[6] = (stableDigest[6] & 0x0f) | 0x50;
+  stableDigest[8] = (stableDigest[8] & 0x3f) | 0x80;
+  const stableHex = [...stableDigest].map(value => value.toString(16).padStart(2, "0")).join("");
+  const fileId = `${stableHex.slice(0,8)}-${stableHex.slice(8,12)}-${stableHex.slice(12,16)}-${stableHex.slice(16,20)}-${stableHex.slice(20)}`;
+  const metadata = {
+    file_id: fileId, owner_type: ownerType, owner_id: ownerId,
+    original_name: String(attachment.name || fileId).slice(0, 180),
+    content_type: String(attachment.type || "application/octet-stream").slice(0, 150),
+    size_bytes: bytes.byteLength, telegram_file_id: String(attachment.file.file_id),
+    telegram_chat_id: String(msg.chat.id), telegram_message_id: String(msg.message_id || "")
+  };
+  await putScopedTigrisObject(env, scope, ownerType, ownerId, fileId, bytes, metadata.content_type, {
+    original_name: metadata.original_name, message_id: metadata.telegram_message_id
+  });
+  try {
+    await upsertFileMetadata(env, scope, metadata);
+  } catch (error) {
+    await deleteScopedTigrisObject(env, scope, ownerType, ownerId, fileId).catch(() => {});
+    throw error;
+  }
+  return { ...metadata, kind: attachment.kind };
+}
+
 // Dedicated message-processing module. Dependencies are injected by its owning system.
 export function createMessageHandler(deps) {
-  const { OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, notifyNewUser, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate } = deps;
+  const { OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, notifyNewUser, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate } = deps;
   return async function handleMessage(env, msg, business) {
   if (!msg?.chat || !msg?.from) return;
   const actorId = getUserId(msg.from);
@@ -13,10 +67,24 @@ export function createMessageHandler(deps) {
   if (msg.from.is_bot && scopedReplyConfig.ignore_bots_channels === "1") return;
   const isSticker = !!msg.sticker;
   if (isSticker && scopedReplyConfig.ignore_stickers === "1") return;
-  const messageText = String(msg.text || msg.caption || (isSticker ? `[ملصق تيليجرام ${msg.sticker.emoji || ''}]` : "")).trim();
+  let messageText = String(msg.text || msg.caption || (isSticker ? `[ملصق تيليجرام ${msg.sticker.emoji || ''}]` : "")).trim();
 
   await upsertUser(env, msg.from, business);
   if (isGroup) await upsertGroup(env, msg.chat, business);
+  let storedAttachment = null;
+  try {
+    storedAttachment = await storeTelegramAttachment(env, msg, activeScope, tg);
+  } catch (error) {
+    await logError(env, "ATTACHMENT_STORAGE", error, `scope=${activeScope},chat=${chatId},message=${msg.message_id}`);
+    await sendMessage(env, chatId, "تعذر حفظ المرفق في مخزن الملفات. لم يتم تجاهل الملف بصمت؛ يرجى إعادة إرساله لاحقاً.", replyOptions(msg, business));
+    return;
+  }
+  if (storedAttachment && messageText) {
+    messageText = `${messageText}\n[تم حفظ مرفق ${storedAttachment.kind} باسم ${storedAttachment.original_name}. لم يتم استخراج محتواه النصي تلقائياً.]`;
+  } else if (storedAttachment && !messageText) {
+    await sendMessage(env, chatId, `تم حفظ المرفق بنجاح. الحجم: ${storedAttachment.size_bytes} بايت.`, replyOptions(msg, business));
+    return;
+  }
   const groupConfig = isGroup ? await loadSystemGroupConfig(env,activeScope,chatId) : {};
   const effectiveConfig = { ...scopedReplyConfig, ...groupConfig };
   if (!business && typeof processPanelPending === "function" && await processPanelPending(env,msg)) return;
@@ -74,12 +142,6 @@ export function createMessageHandler(deps) {
   }
 
   const command = parseCommand(messageText, BOT_USERNAME);
-  // Count each private user once, only after their first /start. Repeated /start updates metadata, not totals.
-  if (!business && !isGroup && command?.name === "start") {
-    await env.DB.prepare(`INSERT INTO system_bot_registrations(user_id,username,first_name)
-      VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name,last_start_at=CURRENT_TIMESTAMP`)
-      .bind(actorId,msg.from.username || null,msg.from.first_name || null).run();
-  }
   if (business && actorId === OWNER_ID && !command && scopedReplyConfig.stop_on_manual_reply !== "0") {
     const ownerTools = await env.DB.prepare("SELECT command_name FROM system_custom_commands WHERE system_scope='business' AND category='tools' AND enabled=1").all();
     const isOwnerTool = (ownerTools.results || []).some(rule=>messageText.toLocaleLowerCase().startsWith(String(rule.command_name).toLocaleLowerCase()));
@@ -177,10 +239,11 @@ export function createMessageHandler(deps) {
 
 if (business) {
   const existingHandoffKey = conversationKey(chatId, connectionId, actorId, business);
-  const existingHandoffConversation = await env.DB.prepare(
-    "SELECT id FROM conversations WHERE conversation_key=?"
-  ).bind(existingHandoffKey).first();
-
+  // Resolve through the shared memory adapter so private Business history is
+  // read from Neon after migration, while any group history remains on D1.
+  const existingHandoffConversation = await getConversation(
+    env, existingHandoffKey, chatId, actorId, connectionId, msg.chat.type
+  );
   handoffHistory = existingHandoffConversation
     ? await loadHistory(env, existingHandoffConversation.id)
     : [];
@@ -304,13 +367,13 @@ if (business) {
     }
   }
 
-  if (!business && isGroup) {
-    await env.DB.prepare(`INSERT INTO system_group_usage_stats(chat_id,event_date,quantity) VALUES(?,CURRENT_DATE,1) ON CONFLICT(chat_id,event_date) DO UPDATE SET quantity=quantity+1`).bind(String(chatId)).run();
-  } else if (!business && !isGroup) {
-    await env.DB.prepare(`INSERT INTO system_usage_stats(system_scope,user_id,event_type,event_date,quantity) VALUES('bot',?,'private_message',CURRENT_DATE,1) ON CONFLICT(system_scope,user_id,event_type,event_date) DO UPDATE SET quantity=quantity+1`).bind(actorId).run();
-  }
   const key = conversationKey(chatId, connectionId, actorId, business);
   const conversation = await getConversation(env, key, chatId, actorId, connectionId, msg.chat.type);
+  if (!(await claimStoredMessage(env, conversation, msg.message_id))) return;
+  // Usage data belongs to Supabase. The RPC updates the scoped counter and
+  // appends its dated event atomically; D1 remains the operational control plane.
+  await incrementUsageCounter(env, activeScope, isGroup ? "group" : "user",
+    isGroup ? String(chatId) : actorId, isGroup ? "group_message" : "private_message", 1);
   try {
     const typingDelay = business ? Math.max(0, Math.min(8, Number(scopedReplyConfig.typing_delay || 0) || 0)) : 0;
     if (typingDelay > 0) {
@@ -327,7 +390,7 @@ if (business) {
     }
     let parsed;
     try {
-      parsed = await aiReply(env, conversation.id, actorId, messageText, business, (!business && isGroup) ? chatId : null);
+      parsed = await aiReply(env, conversation.id, actorId, messageText, business, (!business && isGroup) ? chatId : null, msg.message_id);
     } finally {
       if (botTypingTimer !== null) clearInterval(botTypingTimer);
     }
