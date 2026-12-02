@@ -173,6 +173,71 @@ export async function saveNeonMessage(env, conversationId, sender, content, mess
     await sql`DELETE FROM daki_private_message_claims
       WHERE conversation_id=${id} AND telegram_message_id=${String(messageId)}`;
   }
+
+  // Telegram Business keeps only the latest 20 messages and never more than 7 days.
+  // The ordinary Bot conversation history is intentionally left unchanged.
+  const scopeRows = await sql`SELECT system_scope FROM daki_private_conversations
+    WHERE id=${id} LIMIT 1`;
+  if (scopeRows?.[0]?.system_scope === "business") {
+    await pruneBusinessConversationMessages(sql, id);
+  }
+}
+
+// Apply the Business rolling retention policy to one conversation.
+async function pruneBusinessConversationMessages(sql, conversationId) {
+  await sql`WITH ranked AS (
+    SELECT id, created_at,
+      ROW_NUMBER() OVER (ORDER BY id DESC) AS position
+    FROM daki_private_messages
+    WHERE conversation_id=${conversationId}
+  ), doomed AS (
+    SELECT id FROM ranked
+    WHERE position > 20 OR created_at < NOW() - INTERVAL '7 days'
+  )
+  DELETE FROM daki_private_messages messages
+  USING doomed
+  WHERE messages.id = doomed.id`;
+}
+
+// Periodic cleanup for all Business conversations, including inactive ones.
+// The Bot scope is explicitly excluded through the conversation join.
+export async function purgeExpiredBusinessMessages(env, limit = 1000) {
+  const safeLimit = Math.max(1, Math.min(5000, Math.trunc(Number(limit) || 1000)));
+  const sql = getSql(env);
+  const rows = await sql`WITH ranked AS (
+    SELECT messages.id, messages.created_at,
+      ROW_NUMBER() OVER (
+        PARTITION BY messages.conversation_id
+        ORDER BY messages.id DESC
+      ) AS position
+    FROM daki_private_messages messages
+    INNER JOIN daki_private_conversations conversations
+      ON conversations.id = messages.conversation_id
+    WHERE conversations.system_scope = 'business'
+  ), expired AS (
+    SELECT messages.id
+    FROM daki_private_messages messages
+    INNER JOIN daki_private_conversations conversations
+      ON conversations.id = messages.conversation_id
+    WHERE conversations.system_scope = 'business'
+      AND messages.created_at < NOW() - INTERVAL '7 days'
+    ORDER BY messages.created_at ASC
+    LIMIT ${safeLimit}
+  ), excess AS (
+    SELECT id FROM ranked
+    WHERE position > 20
+    ORDER BY id ASC
+    LIMIT ${safeLimit}
+  ), doomed AS (
+    SELECT id FROM expired
+    UNION
+    SELECT id FROM excess
+  )
+  DELETE FROM daki_private_messages messages
+  USING doomed
+  WHERE messages.id = doomed.id
+  RETURNING messages.id`;
+  return rows.length;
 }
 
 // Atomically claim a Telegram message before AI processing. Returns true only
