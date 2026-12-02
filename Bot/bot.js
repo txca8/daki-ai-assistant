@@ -735,7 +735,7 @@ async function handlePanelCallback(env,query,data) {
   if(data==="panel:settings:joinnotify") { const enabled=await getSetting(env,"join_notify","1"); await setSetting(env,"join_notify",enabled==="1"?"0":"1",actor); await renderPanel(env,query,"settings"); return true; }
   if(data==="panel:settings:model") { await renderPanel(env,query,"settings:model"); return true; }
   if(data.startsWith("panel:model:")) { const index=Number(data.slice("panel:model:".length)); const model=ALLOWED_AI_MODELS[index]; if(model) await setSetting(env,"model",model,actor); await renderPanel(env,query,"settings"); return true; }
-  if(data.startsWith("panel:stats:")) { await renderPanel(env,query,data.slice("panel:stats:".length)); return true; }
+  if(data.startsWith("panel:stats:")) { await renderPanel(env,query,`stats:${data.slice("panel:stats:".length)}`); return true; }
   if(data.startsWith("panel:")) { await renderPanel(env,query,data.slice("panel:".length)); return true; }
   return false;
 }
