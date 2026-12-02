@@ -532,9 +532,28 @@ async function renderPanel(env,query,section="home") {
     const model=await getSetting(env,"model",MODEL);
     const rows=[[ {text:notify==="1"?"إيقاف إشعار الدخول":"تشغيل إشعار الدخول",callback_data:"panel:settings:joinnotify"} ],
       [{text:"إضافة أدمن",callback_data:"panel:input:addadmin"},{text:"إزالة أدمن",callback_data:"panel:input:removeadmin"}],
-      [{text:"النموذج الافتراضي",callback_data:"panel:settings:model"}],
+      [{text:"النموذج الافتراضي",callback_data:"panel:settings:model"},{text:"وضع الصيانة",callback_data:"panel:maintenance"}],
       [{text:"مسح ذاكرة مستخدم",callback_data:"panel:input:clearmemory"}]];
     return editPanelMessage(env,query,`الإعدادات العامة\nإشعار الدخول: ${notify==="1"?"مفعّل":"متوقف"}\nالنموذج: ${modelLabel(model)}`,panelMarkup(rows));
+  }
+    if (section === "maintenance") {
+    if (String(query?.from?.id || "") !== OWNER_ID) {
+      return renderPanel(env, query, "settings");
+    }
+
+    const active = await getSetting(env, "maintenance", "0") === "1";
+
+    return editPanelMessage(
+      env,
+      query,
+      `وضع الصيانة\nالحالة: ${active ? "مفعّل" : "متوقف"}`,
+      panelMarkup([[
+        {
+          text: active ? "إيقاف وضع الصيانة" : "تشغيل وضع الصيانة",
+          callback_data: "panel:maintenance:toggle"
+        }
+      ]])
+    );
   }
   if (section === "settings:model") {
     const rows=ALLOWED_AI_MODELS.map((m,i)=>[{text:modelLabel(m),callback_data:`panel:model:${i}`}]);
@@ -747,6 +766,21 @@ async function handlePanelCallback(env,query,data) {
   if(data==="panel:settings:model") { await renderPanel(env,query,"settings:model"); return true; }
   if(data.startsWith("panel:model:")) { const index=Number(data.slice("panel:model:".length)); const model=ALLOWED_AI_MODELS[index]; if(model) await setSetting(env,"model",model,actor); await renderPanel(env,query,"settings"); return true; }
   if(data.startsWith("panel:stats:")) { await renderPanel(env,query,`stats:${data.slice("panel:stats:".length)}`); return true; }
+    if (data === "panel:maintenance" || data === "panel:maintenance:toggle") {
+    if (actor !== OWNER_ID) {
+      await sendMessage(env, query.message.chat.id, "وضع الصيانة متاح للمالك الرئيسي فقط.");
+      return true;
+    }
+
+    if (data === "panel:maintenance:toggle") {
+      const active = await getSetting(env, "maintenance", "0") === "1";
+      await setSetting(env, "maintenance", active ? "0" : "1", actor);
+      await audit(env, actor, "maintenance", "", "", active ? "off" : "on");
+    }
+
+    await renderPanel(env, query, "maintenance");
+    return true;
+  }
   if(data.startsWith("panel:")) { await renderPanel(env,query,data.slice("panel:".length)); return true; }
   return false;
 }
