@@ -4,7 +4,9 @@
   "name": "daki-ai-assistant",
   "main": "worker.js",
   "compatibility_date": "2026-11-26",
+  "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+  "triggers": { "crons": ["* * * * *"] },
   "ai": {
     "binding": "AI"
   },
@@ -15,5 +17,3 @@
       "database_id": "4b8838ad-bcda-4809-b669-227183afa667",
       "migrations_dir": "migrations"
     }
-  ]
-}
