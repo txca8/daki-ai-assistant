@@ -767,7 +767,7 @@ async function handlePanelCallback(env,query,data) {
   if(data.startsWith("panel:model:")) { const index=Number(data.slice("panel:model:".length)); const model=ALLOWED_AI_MODELS[index]; if(model) await setSetting(env,"model",model,actor); await renderPanel(env,query,"settings"); return true; }
   if(data.startsWith("panel:stats:")) { await renderPanel(env,query,`stats:${data.slice("panel:stats:".length)}`); return true; }
     if (data === "panel:maintenance" || data === "panel:maintenance:toggle") {
-    if (actor !== OWNER_ID) {
+    if (actor !== OWNER_ID && !(await getAdmin(env, actor))) {
       await sendMessage(env, query.message.chat.id, "وضع الصيانة متاح للمالك الرئيسي فقط.");
       return true;
     }
