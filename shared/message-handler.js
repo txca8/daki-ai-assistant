@@ -82,7 +82,7 @@ export function createMessageHandler(deps) {
   if (storedAttachment && messageText) {
     messageText = `${messageText}\n[تم حفظ مرفق ${storedAttachment.kind} باسم ${storedAttachment.original_name}. لم يتم استخراج محتواه النصي تلقائياً.]`;
   } else if (storedAttachment && !messageText) {
-    await sendMessage(env, chatId, `تم حفظ المرفق بنجاح. الحجم: ${storedAttachment.size_bytes} بايت.`, replyOptions(msg, business));
+    // Store attachment silently; do not expose internal storage details to users.
     return;
   }
   const groupConfig = isGroup ? await loadSystemGroupConfig(env,activeScope,chatId) : {};
