@@ -567,7 +567,18 @@ async function sendSubscriptionGate(env,msg) {
   const rows=[];
   if(link) rows.push([{text:"الاشتراك في القناة",url:link}]);
   rows.push([{text:"تحقق من الاشتراك",callback_data:"subscription:check"}]);
-  await sendMessage(env,msg.chat.id,textValue,{reply_markup:{inline_keyboard:rows}});
+  const userName = [msg.from?.first_name, msg.from?.last_name]
+  .filter(Boolean).join(" ").trim() || "صديقي";
+
+const userUsername = msg.from?.username ? `@${msg.from.username}` : "";
+const userId = String(msg.from?.id || "");
+
+const personalizedText = String(textValue)
+  .replace(/\{name\}|#name/gi, userName)
+  .replace(/\{username\}|#username/gi, userUsername)
+  .replace(/\{id\}|#id/gi, userId);
+
+await sendMessage(env,msg.chat.id,personalizedText,{reply_markup:{inline_keyboard:rows}});
 }
 async function broadcastSend(env,actorId,target,payload) {
   const content = typeof payload === "string" ? { text: payload } : (payload || {});
