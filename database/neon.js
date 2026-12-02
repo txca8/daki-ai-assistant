@@ -139,17 +139,24 @@ export async function getNeonConversation(env, key, chatId, userId, connectionId
   return { id: asNeonConversationId(id) };
 }
 
-export async function loadNeonHistory(env, conversationId) {
+export async function loadNeonHistory(env, conversationId, limit = HISTORY_LIMIT) {
   const id = parseNeonConversationId(conversationId);
   if (id == null) throw new TypeError("Expected a Neon conversation identifier");
+
+  const requestedLimit = Math.trunc(Number(limit));
+  const safeLimit = Number.isFinite(requestedLimit)
+    ? Math.max(1, Math.min(HISTORY_LIMIT, requestedLimit))
+    : HISTORY_LIMIT;
+
   const sql = getSql(env);
   const rows = await sql`
     SELECT sender, message_text
     FROM daki_private_messages
     WHERE conversation_id = ${id}
     ORDER BY id DESC
-    LIMIT ${HISTORY_LIMIT}
+    LIMIT ${safeLimit}
   `;
+
   return rows.reverse().map(row => ({
     role: row.sender === "assistant" ? "assistant" : "user",
     content: row.message_text
