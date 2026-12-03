@@ -15,6 +15,8 @@ export async function purgeExpiredD1OperationalData(env) {
     "DELETE FROM system_alerts WHERE datetime(created_at) < datetime('now','-30 days')",
     "DELETE FROM system_usage_stats WHERE date(event_date) < date('now','-30 days')",
     "DELETE FROM system_group_usage_stats WHERE date(event_date) < date('now','-30 days')",
+    "DELETE FROM system_bot_group_activity_daily WHERE date(event_date) < date('now','-30 days')",
+    "DELETE FROM system_group_instruction_events WHERE datetime(created_at) < datetime('now','-30 days')",
     "DELETE FROM system_welcome_events WHERE datetime(created_at) < datetime('now','-30 days')",
     "DELETE FROM error_logs WHERE datetime(created_at) < datetime('now','-30 days')",
     "DELETE FROM audit_logs WHERE datetime(created_at) < datetime('now','-30 days')",
