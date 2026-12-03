@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675">
+      <defs>
+        <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#07152f"/><stop offset="0.55" stop-color="#123d86"/><stop offset="1" stop-color="#071a3b"/></linearGradient>
+        <radialGradient id="glow"><stop offset="0" stop-color="#2f7be8" stop-opacity=".55"/><stop offset="1" stop-color="#2f7be8" stop-opacity="0"/></radialGradient>
+        <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f4c95d"/><stop offset="1" stop-color="#ffe9a3"/></linearGradient>
+      </defs>
+      <rect width="1200" height="675" fill="url(#bg)"/>
+      <circle cx="950" cy="170" r="420" fill="url(#glow)"/>
+      <circle cx="1090" cy="590" r="260" fill="none" stroke="#76a9ff" stroke-opacity=".18" stroke-width="2"/>
+      <circle cx="1090" cy="590" r="190" fill="none" stroke="#76a9ff" stroke-opacity=".14" stroke-width="2"/>
+      <path d="M0 540 C240 420 380 720 640 550 S980 380 1200 520" fill="none" stroke="#8bbaff" stroke-opacity=".13" stroke-width="3"/>
+      <path d="M0 585 C240 465 380 765 640 595 S980 425 1200 565" fill="none" stroke="#8bbaff" stroke-opacity=".10" stroke-width="3"/>
+      <g opacity=".28" stroke="#a8cbff" fill="none"><path d="M850 60h250v250H850z"/><path d="M900 110h250v250H900z"/></g>
+      <rect x="76" y="76" width="8" height="520" rx="4" fill="url(#gold)"/>
+      <text x="125" y="220" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="100" font-weight="700" letter-spacing="7">DAKI</text>
+      <rect x="130" y="260" width="240" height="7" rx="3.5" fill="url(#gold)"/>
+      <text x="130" y="390" fill="#ffffff" font-family="DejaVu Sans, sans-serif" font-size="52" font-weight="700" letter-spacing="3">SMART ASSISTANT</text>
+      <text x="132" y="455" fill="#d7e6ff" font-family="DejaVu Sans, sans-serif" font-size="25" letter-spacing="5">LEARN • ASK • CREATE</text>
+      <g transform="translate(930 350)"><circle r="95" fill="#ffffff" fill-opacity=".06" stroke="#f4d16e" stroke-opacity=".8" stroke-width="3"/><path d="M-42 25V-25L0 -55L42 -25V25L0 55Z" fill="none" stroke="#ffffff" stroke-width="7"/><circle r="14" fill="#f4d16e"/></g>
+      <text x="132" y="575" fill="#9bbbe8" font-family="DejaVu Sans, sans-serif" font-size="18" letter-spacing="4">DAKI SCHULE • FREE AI ASSISTANT</text>
+    </svg>
