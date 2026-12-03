@@ -17,6 +17,14 @@ test("broadcast URL buttons are parsed into two-column rows", () => {
   ]]);
 });
 
+test("broadcast URL buttons accept a simple label-colon-URL format", () => {
+  const result=parseBroadcastButtons("Announcement\n---BUTTONS---\nWebsite: https://example.com\nChannel: https://t.me/example");
+  assert.deepEqual(result.inline_keyboard,[[
+    {text:"Website",url:"https://example.com/"},
+    {text:"Channel",url:"https://t.me/example"}
+  ]]);
+});
+
 test("broadcast URL buttons reject non-HTTPS links", () => {
   assert.throws(()=>parseBroadcastButtons("Notice\n---BUTTONS---\nBad | http://example.com"),/https/);
   assert.throws(()=>parseBroadcastButtons("Notice\n---BUTTONS---\nBad | javascript:alert(1)"),/https/);
