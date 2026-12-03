@@ -1,3 +1,4 @@
+import { runTelegramCommandRegistrationOnce } from "../shared/telegram-command-init.js";
 import { getNeonUserHistory, deleteNeonUserConversations, deleteNeonUserLongTermMemories } from "../database/neon.js";
 import { countUserProfiles, getUserProfile, getUserUsage, getUsageSummary, getTopUsageEntities, getLearningProfile, deleteLearningProfile } from "../database/supabase.js";
 /* DAKI command control plane — extracted from verified v2.5.10. */
@@ -86,52 +87,40 @@ export function parseCommand(input, botUsername = "DakiSchuleBot") {
 }
 
 export async function ensureTelegramCommands(env, { VERSION, tg, safeString }) {
-  // Install localized command descriptions for the bot's default, private and group menus.
-  // Telegram command tokens themselves must remain lowercase Latin names; only descriptions localize.
+  const db = env?.DB;
+  if (!db) throw new Error("D1 binding DB is missing");
+
   const stateKey = `telegram_commands_${VERSION}_scopes_v5_cleanup`;
-  const existing = await env.DB.prepare(
-    "SELECT state_value FROM system_daki_state WHERE system_scope='bot' AND state_key=?"
-  ).bind(stateKey).first();
-  if (existing?.state_value === "1") return;
+  await runTelegramCommandRegistrationOnce(db, stateKey, async () => {
+    const languages = ["ar", "en", "de", "zh"];
+    const scopes = [
+      { type: "default" },
+      { type: "all_private_chats" },
+      { type: "all_group_chats" }
+    ];
+    const buildCommands = language => [
+      { command: "start", description: language === "ar" ? "بدء المحادثة" : language === "de" ? "Gespräch starten" : language === "zh" ? "开始对话" : "Start the conversation" },
+      { command: "bot", description: language === "ar" ? "استئناف المساعد" : language === "de" ? "Assistent fortsetzen" : language === "zh" ? "恢复助手" : "Resume the assistant" }
+    ];
 
-  const languages = ["ar", "en", "de", "zh"];
-  const scopes = [
-    { type: "default" },
-    { type: "all_private_chats" },
-    { type: "all_group_chats" }
-  ];
-  const buildCommands = language => [
-    { command: "start", description: language === "ar" ? "بدء المحادثة" : language === "de" ? "Gespräch starten" : language === "zh" ? "开始对话" : "Start the conversation" },
-    { command: "bot", description: language === "ar" ? "استئناف المساعد" : language === "de" ? "Assistent fortsetzen" : language === "zh" ? "恢复助手" : "Resume the assistant" }
-  ];
-
-  for (const scope of scopes) {
-    for (const language of languages) {
-      const commands = buildCommands(language);
-      if (commands.length > 100) throw new Error("Telegram command limit exceeded");
-      for (const item of commands) {
-        if (!/^[a-z0-9_]{1,32}$/.test(item.command) || !item.description || item.description.length > 256) {
-          throw new Error(`Invalid Telegram command definition: ${item.command}`);
+    for (const scope of scopes) {
+      for (const language of languages) {
+        const commands = buildCommands(language);
+        if (commands.length > 100) throw new Error("Telegram command limit exceeded");
+        for (const item of commands) {
+          if (!/^[a-z0-9_]{1,32}$/.test(item.command) || !item.description || item.description.length > 256) {
+            throw new Error(`Invalid Telegram command definition: ${item.command}`);
+          }
         }
+        // setMyCommands replaces the command list for this exact scope/language.
+        // A separate empty-list call before it is redundant and doubles API work.
+        const payload = { commands, scope };
+        if (language !== "ar") payload.language_code = language;
+        await tg(env, "setMyCommands", payload);
       }
-      // Clear the legacy Telegram command menu for this scope/language first,
-      // then install only the current commands (start and bot).
-      const clearPayload = { commands: [], scope };
-      if (language !== "ar") clearPayload.language_code = language;
-      await tg(env, "setMyCommands", clearPayload);
-
-      const payload = { commands, scope };
-      if (language !== "ar") payload.language_code = language;
-      await tg(env, "setMyCommands", payload);
     }
-  }
-
-  await env.DB.prepare(`INSERT INTO system_daki_state(system_scope,state_key,state_value,updated_at)
-    VALUES('bot',?, '1',CURRENT_TIMESTAMP)
-    ON CONFLICT(system_scope,state_key) DO UPDATE SET state_value='1',updated_at=CURRENT_TIMESTAMP`)
-    .bind(stateKey).run();
+  });
 }
-
 export function createCommandSystem(deps) {
   const required = ["replyOptions","isOwner","hasPermission","sendMessage","isPrivate","getSetting","setSetting","audit","tg","sendBackup","logError"];
   for (const key of required) if (typeof deps?.[key] !== "function") throw new TypeError(`Missing command dependency: ${key}`);
@@ -567,7 +556,7 @@ export const COMMAND_VERSION = "2.5.11-rbac1";
 // DAKI RBAC v1 — stable permission IDs; UI labels are localized separately.
 export const RBAC_ROLES = Object.freeze({
   owner: { label: { ar: "مالك مفوّض", en: "Delegated owner", de: "Beauftragter Eigentümer", fr: "Propriétaire délégué" }, permissions: ["dashboard.access", "dashboard.overview", "users.read", "users.moderate", "users.ban", "users.erase", "groups.read", "groups.manage", "groups.moderate", "groups.ban", "groups.mute", "groups.kick", "groups.messages.delete", "ai.read", "ai.manage", "ai.toggle", "stats.read", "logs.read", "backup.create", "backup.restore", "admins.read", "admins.manage", "roles.manage", "translations.manage", "security.manage", "commands.manage", "instructions.manage", "broadcast.send"] },
-  super_admin: { label: { ar: "مشرف عام", en: "Super admin", de: "Superadministrator", fr: "Super administrateur" }, permissions: ["dashboard.access", "dashboard.overview", "users.read", "users.moderate", "users.ban", "groups.read", "groups.manage", "groups.moderate", "groups.ban", "groups.mute", "groups.kick", "groups.messages.delete", "ai.read", "ai.manage", "ai.toggle", "instructions.manage", "admins.manage", "roles.manage", "stats.read", "logs.read"] },
+  super_admin: { label: { ar: "مشرف عام", en: "Super admin", de: "Superadministrator", fr: "Super administrateur" }, permissions: ["dashboard.access", "dashboard.overview", "users.read", "users.moderate", "users.ban", "groups.read", "groups.manage", "groups.moderate", "groups.ban", "groups.mute", "groups.kick", "groups.messages.delete", "ai.read", "ai.manage", "ai.toggle", "instructions.manage", "admins.read", "admins.manage", "roles.manage", "stats.read", "logs.read"] },
   admin: { label: { ar: "مشرف", en: "Administrator", de: "Administrator", fr: "Administrateur" }, permissions: ["dashboard.access", "dashboard.overview", "users.read", "users.moderate", "users.ban", "groups.read", "groups.moderate", "groups.ban", "groups.mute", "groups.kick", "groups.messages.delete", "ai.read", "instructions.manage", "stats.read"] },
   moderator: { label: { ar: "مشرف مجموعات", en: "Moderator", de: "Moderator", fr: "Modérateur" }, permissions: ["dashboard.access", "dashboard.overview", "groups.read", "groups.moderate", "groups.mute", "groups.kick", "groups.messages.delete", "stats.read"] },
   support: { label: { ar: "الدعم الفني", en: "Support", de: "Support", fr: "Assistance" }, permissions: ["dashboard.access", "dashboard.overview", "groups.read", "groups.mute", "stats.read", "users.read"] },
