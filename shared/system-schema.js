@@ -149,3 +149,40 @@ export const ADDITIONAL_SCHEMA = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_broadcast_recipients_pending ON system_broadcast_recipients(system_scope,job_id,status,chat_id)`,
 ];
+
+
+// Run the shared D1 schema once per isolate/database binding, not once per webhook.
+// Failed initialization is throttled for 60 seconds so each webhook does not retry DDL.
+const additionalSchemaInitialization = new WeakMap();
+
+export async function ensureAdditionalSchemaOnce(db) {
+  if (!db || (typeof db !== "object" && typeof db !== "function")) {
+    throw new Error("D1 binding DB is missing");
+  }
+
+  let state = additionalSchemaInitialization.get(db);
+  if (state?.promise) {
+    await state.promise;
+    return;
+  }
+  if (state?.error && Date.now() < state.retryAfter) {
+    throw state.error;
+  }
+
+  const pending = (async () => {
+    for (const sql of ADDITIONAL_SCHEMA) {
+      await db.prepare(sql).run();
+    }
+  })();
+  additionalSchemaInitialization.set(db, { promise: pending });
+
+  try {
+    await pending;
+  } catch (error) {
+    additionalSchemaInitialization.set(db, {
+      error,
+      retryAfter: Date.now() + 60_000
+    });
+    throw error;
+  }
+}
