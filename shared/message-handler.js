@@ -119,8 +119,8 @@ export function createMessageHandler(deps) {
   }
 
   // A group challenge accepts one participation answer per member.
-  if (!business && isGroup && /^(?:جواب|answer)\\s*[:：]/i.test(messageText)) {
-    const answerText=messageText.replace(/^(?:جواب|answer)\\s*[:：]\\s*/i,"").trim();
+  if (!business && isGroup && /^(?:جواب|answer)\s*[:：]/i.test(messageText)) {
+    const answerText=messageText.replace(/^(?:جواب|answer)\s*[:：]\s*/i,"").trim();
     if (!answerText) {
       await sendMessage(env,chatId,"اكتب إجابتك بعد كلمة «جواب:».",replyOptions(msg,business));
       return;
@@ -133,13 +133,38 @@ export function createMessageHandler(deps) {
       return;
     }
     const displayName=[msg.from.first_name,msg.from.last_name].filter(Boolean).join(" ")||msg.from.username||"عضو";
-    const inserted=await env.DB.prepare(`INSERT OR IGNORE INTO system_bot_group_challenge_entries
-      (challenge_id,chat_id,user_id,display_name,answer) VALUES(?,?,?,?,?)`)
-      .bind(challenge.id,String(chatId),String(actorId),safeString(displayName,100),safeString(answerText,1500)).run();
-    const accepted=Number(inserted?.meta?.changes||0)>0;
-    await sendMessage(env,chatId,accepted
-      ? `تم تسجيل مشاركتك في تحدي «${safeString(challenge.title,100)}» ✓`
-      : "تم تسجيل إجابتك سابقاً في هذا التحدي؛ لا يمكن احتساب مشاركة ثانية.",replyOptions(msg,business));
+    const meta=await env.DB.prepare("SELECT correct_answer FROM system_bot_group_challenge_meta WHERE challenge_id=? AND chat_id=?").bind(challenge.id,String(chatId)).first();
+    const expected=String(meta?.correct_answer||"").trim().toLocaleLowerCase("ar").replace(/[\s\p{P}\p{S}]/gu,"");
+    const actual=String(answerText).trim().toLocaleLowerCase("ar").replace(/[\s\p{P}\p{S}]/gu,"");
+    const isOpen=!expected;
+    const priorCorrect=expected?await env.DB.prepare(`SELECT id FROM system_bot_group_challenge_attempts
+      WHERE challenge_id=? AND user_id=? AND is_correct=1 LIMIT 1`).bind(challenge.id,String(actorId)).first():null;
+    if(priorCorrect) {
+      await sendMessage(env,chatId,"أجبت إجابة صحيحة وحصلت على نقطتك بالفعل في هذا التحدي.",replyOptions(msg,business));
+      return;
+    }
+    const correct=isOpen || expected===actual;
+    if(isOpen) {
+      const inserted=await env.DB.prepare(`INSERT OR IGNORE INTO system_bot_group_challenge_entries
+        (challenge_id,chat_id,user_id,display_name,answer) VALUES(?,?,?,?,?)`)
+        .bind(challenge.id,String(chatId),String(actorId),safeString(displayName,100),safeString(answerText,1500)).run();
+      if(Number(inserted?.meta?.changes||0)===0) {
+        await sendMessage(env,chatId,"تم تسجيل مشاركتك في هذا التحدي المفتوح مسبقاً.",replyOptions(msg,business));
+        return;
+      }
+    } else {
+      await env.DB.prepare(`INSERT INTO system_bot_group_challenge_entries
+        (challenge_id,chat_id,user_id,display_name,answer) VALUES(?,?,?,?,?)
+        ON CONFLICT(challenge_id,user_id) DO UPDATE SET display_name=excluded.display_name,answer=excluded.answer,submitted_at=CURRENT_TIMESTAMP`)
+        .bind(challenge.id,String(chatId),String(actorId),safeString(displayName,100),safeString(answerText,1500)).run();
+    }
+    await env.DB.prepare(`INSERT INTO system_bot_group_challenge_attempts
+      (challenge_id,chat_id,user_id,display_name,answer,is_correct,points)
+      VALUES(?,?,?,?,?,?,?)`)
+      .bind(challenge.id,String(chatId),String(actorId),safeString(displayName,100),safeString(answerText,1500),correct?1:0,correct?1:0).run();
+    await sendMessage(env,chatId,correct
+      ? `إجابة صحيحة! حصلت على نقطة في تحدي «${safeString(challenge.title,100)}».`
+      : "إجابة غير صحيحة. يمكنك المحاولة مجدداً حتى انتهاء التحدي.",replyOptions(msg,business));
     return;
   }
 
