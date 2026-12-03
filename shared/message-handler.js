@@ -109,6 +109,40 @@ export function createMessageHandler(deps) {
   }
   if (!business && isGroup && typeof handleGroupCommandsText === "function" && await handleGroupCommandsText(env,msg)) return;
 
+  // Bot-only group activity is stored as daily aggregates, without message content.
+  if (!business && isGroup && !msg.from.is_bot && !isServiceMessage) {
+    const day = new Date().toISOString().slice(0,10);
+    await env.DB.prepare(`INSERT INTO system_bot_group_activity_daily(chat_id,event_date,user_id,message_count)
+      VALUES(?,?,?,1) ON CONFLICT(chat_id,event_date,user_id)
+      DO UPDATE SET message_count=system_bot_group_activity_daily.message_count+1`)
+      .bind(String(chatId),day,String(actorId)).run().catch(error=>logError(env,"GROUP_ACTIVITY_TRACKING",error,`chat=${chatId}`));
+  }
+
+  // A group challenge accepts one participation answer per member.
+  if (!business && isGroup && /^(?:جواب|answer)\\s*[:：]/i.test(messageText)) {
+    const answerText=messageText.replace(/^(?:جواب|answer)\\s*[:：]\\s*/i,"").trim();
+    if (!answerText) {
+      await sendMessage(env,chatId,"اكتب إجابتك بعد كلمة «جواب:».",replyOptions(msg,business));
+      return;
+    }
+    const challenge=await env.DB.prepare(`SELECT id,title,ends_at FROM system_bot_group_challenges
+      WHERE chat_id=? AND status='active' AND datetime(ends_at)>datetime('now')
+      ORDER BY id DESC LIMIT 1`).bind(String(chatId)).first();
+    if (!challenge) {
+      await sendMessage(env,chatId,"لا يوجد تحدٍ نشط حالياً.",replyOptions(msg,business));
+      return;
+    }
+    const displayName=[msg.from.first_name,msg.from.last_name].filter(Boolean).join(" ")||msg.from.username||"عضو";
+    const inserted=await env.DB.prepare(`INSERT OR IGNORE INTO system_bot_group_challenge_entries
+      (challenge_id,chat_id,user_id,display_name,answer) VALUES(?,?,?,?,?)`)
+      .bind(challenge.id,String(chatId),String(actorId),safeString(displayName,100),safeString(answerText,1500)).run();
+    const accepted=Number(inserted?.meta?.changes||0)>0;
+    await sendMessage(env,chatId,accepted
+      ? `تم تسجيل مشاركتك في تحدي «${safeString(challenge.title,100)}» ✓`
+      : "تم تسجيل إجابتك سابقاً في هذا التحدي؛ لا يمكن احتساب مشاركة ثانية.",replyOptions(msg,business));
+    return;
+  }
+
   // Group flood protection is isolated by Bot group and user.
   if (!business && isGroup && effectiveConfig.anti_spam === "1" && actorId !== OWNER_ID && !(await getAdmin(env,actorId))) {
     const now = nowTs();
@@ -212,6 +246,10 @@ export function createMessageHandler(deps) {
     await sendMessage(env,chatId,maintenanceMessage,replyOptions(msg,false));
     return;
   }
+  if (!business && actorId !== OWNER_ID && await getSetting(env,"emergency_mode","0") === "1") {
+    await sendMessage(env,chatId,"DAKI في وضع الطوارئ حالياً. تم إيقاف الردود مؤقتاً لحماية النظام.",replyOptions(msg,false));
+    return;
+  }
 
 
   if (business && !isGroup && messageText) {
@@ -305,9 +343,9 @@ if (business) {
       if (custom) {
         const globalCustom = await env.DB.prepare("SELECT enabled FROM system_command_settings WHERE system_scope='bot' AND command_name=?").bind(command.name).first();
         if (Number(custom.enabled) === 0 || (globalCustom && Number(globalCustom.enabled) === 0)) { await sendMessage(env,chatId,"هذا الأمر معطّل حالياً.",replyOptions(msg,business)); return; }
-        const minimum = ({1:90,3:80,4:70,5:60})[Number(custom.min_rank)] || 60;
+        const minimum = Number(custom.min_rank) === 0 ? 0 : (({1:90,3:80,4:70,5:60})[Number(custom.min_rank)] || 60);
         const sender = actorId === OWNER_ID ? {role:'primary_owner'} : await getAdmin(env,actorId);
-        if (!sender || (Number(custom.min_rank) === 1 && actorId !== OWNER_ID) || (ADMIN_ROLE_RANK[sender.role] ?? 0) < minimum) { await sendMessage(env,chatId,"ليست لديك الرتبة اللازمة لتنفيذ هذا الأمر.",replyOptions(msg,business)); return; }
+        if (minimum > 0 && (!sender || (Number(custom.min_rank) === 1 && actorId !== OWNER_ID) || (ADMIN_ROLE_RANK[sender.role] ?? 0) < minimum)) { await sendMessage(env,chatId,"ليست لديك الرتبة اللازمة لتنفيذ هذا الأمر.",replyOptions(msg,business)); return; }
         if (isGroup) {
           const groupCommand = await env.DB.prepare("SELECT enabled FROM system_group_command_settings WHERE system_scope='bot' AND chat_id=? AND command_name=?").bind(String(chatId),command.name).first();
           if (groupCommand && Number(groupCommand.enabled) === 0) { await sendMessage(env,chatId,"هذا الأمر غير مفعّل في هذه المجموعة.",replyOptions(msg,business)); return; }
@@ -335,6 +373,11 @@ if (business) {
     }
     const handled = await commandReply(env, msg, business, actorId, command);
     if (handled) return;
+  }
+
+  if (!business && actorId !== OWNER_ID && await getSetting(env,"ai_enabled","1") !== "1") {
+    await sendMessage(env,chatId,"المساعد الذكي متوقف مؤقتاً. تبقى أوامر البوت والخدمات الإدارية متاحة.",replyOptions(msg,false));
+    return;
   }
 
   if (await isSystemContentBlocked(env, activeScope, messageText, isGroup ? groupConfig : null)) return;
