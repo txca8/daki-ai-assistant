@@ -176,12 +176,25 @@ export async function purgeExpiredTursoGroupMemory(env, batchSize = 200) {
 }
 
 export async function testTursoConnection(env) {
-  await initializeTursoGroupMemory(env);
-  const tables = await Promise.all([
-    'daki_group_memory', 'daki_group_memory_migrations',
-    'daki_group_memory_delete_queue', 'daki_group_message_claims'
-  ].map(table => tursoExecute(env, `SELECT COUNT(*) AS count FROM ${table}`)));
-  return tables.every(result => Number.isFinite(Number(result.rows?.[0]?.count)));
+  // Read-only diagnostic: never create or alter production tables.
+  const result = await tursoExecute(env, `SELECT name FROM sqlite_master
+    WHERE type='table' AND name IN (
+      'daki_group_memory',
+      'daki_group_memory_migrations',
+      'daki_group_memory_delete_queue',
+      'daki_group_message_claims'
+    )`);
+
+  const found = new Set(
+    (result.rows || []).map(row => String(row.name || ''))
+  );
+
+  return [
+    'daki_group_memory',
+    'daki_group_memory_migrations',
+    'daki_group_memory_delete_queue',
+    'daki_group_message_claims'
+  ].every(name => found.has(name));
 }
 
 // Export and merge-restore only one system namespace; no queue internals are exported.
