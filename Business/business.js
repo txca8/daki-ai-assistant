@@ -15,6 +15,7 @@ import { restoreKnowledgeDocuments } from "../database/mongodb.js";
 import { restoreQdrantPoints } from "../memory/qdrant.js";
 import { retrieveKnowledgeContext } from "../shared/knowledge-context.js";
 import { getLongTermMemoryContext } from "../memory/memory-manager.js";
+import { ensureAdditionalSchemaOnce } from "../shared/system-schema.js";
 
 /*
  * DAKI Telegram Business + Group Assistant
@@ -40,7 +41,7 @@ const OWNER_USERNAME = "Daakkiiii";
 const CHANNEL = "@DakiSchule";
 const CHANNEL_URL = "https://t.me/DakiSchule";
 const OWNER_ID = "8684164437";
-import { MODEL, ALLOWED_AI_MODELS, MAX_TELEGRAM_TEXT, HISTORY_LIMIT, SYSTEM_PROMPT, ADDITIONAL_SCHEMA, runAIWithRetry } from "./ai.js";
+import { MODEL, ALLOWED_AI_MODELS, MAX_TELEGRAM_TEXT, HISTORY_LIMIT, SYSTEM_PROMPT, runAIWithRetry } from "./ai.js";
 
 
 
@@ -149,8 +150,8 @@ async function answerCallback(env, callbackId, message = "") {
   catch (e) { console.error("callback answer:", e.message); }
 }
 async function ensureSchema(env) {
-  if (!env.DB) throw new Error("D1 binding DB is missing");
-  for (const sql of ADDITIONAL_SCHEMA) await env.DB.prepare(sql).run();
+  if (!env?.DB) throw new Error("D1 binding DB is missing");
+  await ensureAdditionalSchemaOnce(env.DB);
 }
 
 
@@ -798,19 +799,31 @@ async function markBusinessMessageRead(env, msg, config) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx, parsedUpdate, trace) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/") {
       return json({ ok: true, service: "DAKI", version: VERSION, status: "running" });
     }
     if (request.method !== "POST") return text("Method not allowed", 405);
 
-    let update;
-    try { update = await request.json(); }
-    catch (_) { return text("Invalid JSON", 400); }
+    let update = parsedUpdate;
+    if (update === undefined) {
+      try { update = await request.json(); }
+      catch (_) { return text("Invalid JSON", 400); }
+    }
 
+    let schemaStarted = trace ? performance.now() : 0;
     try {
       await ensureSchema(env);
+    } catch (schemaError) {
+      console.error("DAKI_BUSINESS_SCHEMA_INIT_FAILED", String(schemaError?.message || schemaError).slice(0, 240));
+      // Do not acknowledge updates that could not be processed due to schema failure.
+      return text("Temporary initialization failure", 503);
+    }
+    if (trace?.stages) trace.stages.business_schema_wall_ms = Number((performance.now() - schemaStarted).toFixed(2));
+
+    try {
+      let stageStarted = trace ? performance.now() : 0;
       if (update.callback_query && (update.callback_query.message?.business_connection_id || String(update.callback_query.data || "").startsWith("business:user:"))) {
         await handleCallback(env, update.callback_query);
       } else if (update.business_message) {
@@ -818,6 +831,7 @@ export default {
       } else if (update.edited_business_message) {
         // Ignore edits to avoid duplicate AI responses.
       }
+      if (trace?.stages) trace.stages.business_update_handler_wall_ms = Number((performance.now() - stageStarted).toFixed(2));
     } catch (e) {
       await logError(env, "WEBHOOK", e, "update processing failed");
     }
