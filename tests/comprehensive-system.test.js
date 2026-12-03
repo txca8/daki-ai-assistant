@@ -777,6 +777,18 @@ test("Backup rejects invalid scope", () => {
   );
 });
 
+function validExternalBackupSections() {
+  const scope = "bot";
+  return {
+    external_supabase: { scope, unavailable: [], data: {
+      daki_user_profiles: [], daki_group_profiles: [], daki_user_settings: [],
+      daki_group_settings: [], daki_usage_counters: []
+    } },
+    external_memory: { scope, unavailable: [], neon: { conversations: [], messages: [], long_term_memories: [] }, turso: [] },
+    external_knowledge: { scope, unavailable: [], mongodb: [], qdrant: [] }
+  };
+}
+
 test("Backup validation rejects incomplete snapshots", () => {
   const backup = {
     app: "DAKI",
@@ -814,7 +826,8 @@ test("Backup validation accepts a valid minimal snapshot", () => {
     row_counts: {
       users: 1
     },
-    truncated_tables: []
+    truncated_tables: [],
+    ...validExternalBackupSections()
   };
 
   assert.equal(
@@ -840,7 +853,8 @@ test("Backup validation rejects mismatched row counts", () => {
     row_counts: {
       users: 2
     },
-    truncated_tables: []
+    truncated_tables: [],
+    ...validExternalBackupSections()
   };
 
   assert.throws(
@@ -862,7 +876,8 @@ test("Backup validation rejects unexpected tables", () => {
     row_counts: {
       secret_table: 0
     },
-    truncated_tables: []
+    truncated_tables: [],
+    ...validExternalBackupSections()
   };
 
   assert.throws(
