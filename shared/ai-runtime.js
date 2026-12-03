@@ -11,28 +11,79 @@ const PROVIDER_COOLDOWN_MS = Object.freeze({
   credentials: 10 * 60_000
 });
 const PROVIDER_TIMEOUT_MS = 20_000;
+const PROVIDER_STATE_TABLE = "system_ai_provider_circuit";
+const DAILY_QUOTA_RECHECK_AFTER_RESET_MS = 2 * 60_000;
+const DAILY_QUOTA_RECHECK_INTERVAL_MS = 30 * 60_000;
 const providerState = new Map();
 
 function stateKey(scope, provider) {
   return `${scope === "business" ? "business" : "bot"}:${provider}`;
 }
 
-function getProviderState(scope, provider) {
-  const key = stateKey(scope, provider);
-  const state = providerState.get(key);
-  if (!state) return null;
-  if (state.until <= Date.now()) {
-    providerState.delete(key);
-    return null;
-  }
-  return state;
+function nextUtcMidnight(now = Date.now()) {
+  const date = new Date(now);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1, 0, 0, 0);
 }
 
-function pauseProvider(scope, provider, category, retryAfterMs = 0) {
-  const duration = Math.max(PROVIDER_COOLDOWN_MS[category] || 0, retryAfterMs || 0);
-  if (duration > 0) providerState.set(stateKey(scope, provider), {
-    until: Date.now() + Math.min(duration, 10 * 60_000), category
-  });
+function isCloudflareDailyQuota(error) {
+  const message = String(error?.message || error || "").toLowerCase();
+  return /daily free allocation|used up.{0,40}(?:daily|10,?000|neurons)|10,?000.{0,40}neurons|error\\s*4006|code.?4006|daily.{0,30}quota.{0,30}(?:exceed|limit)/i.test(message);
+}
+
+function buildProviderPause(provider, category, retryAfterMs = 0, now = Date.now()) {
+  if (provider === "Cloudflare Workers AI" && category === "daily_quota") {
+    const resetAt = nextUtcMidnight(now);
+    const retryAt = now < resetAt
+      ? resetAt + DAILY_QUOTA_RECHECK_AFTER_RESET_MS
+      : now + DAILY_QUOTA_RECHECK_INTERVAL_MS;
+    return { until: retryAt, category: "daily_quota" };
+  }
+  const duration = Math.max(PROVIDER_COOLDOWN_MS[category] || PROVIDER_COOLDOWN_MS.temporary, retryAfterMs || 0);
+  return { until: now + Math.min(duration, 10 * 60_000), category };
+}
+
+async function loadProviderStates(env, scope) {
+  const states = new Map();
+  if (env?.DB?.prepare) {
+    try {
+      const result = await env.DB.prepare(
+        `SELECT provider,retry_at,category FROM ${PROVIDER_STATE_TABLE} WHERE system_scope=?`
+      ).bind(scope).all();
+      for (const row of result?.results || []) {
+        const until = Number(row.retry_at || 0);
+        if (until > Date.now()) states.set(row.provider, { until, category: row.category });
+      }
+      return states;
+    } catch (error) {
+      console.warn("[AI provider state] D1 read unavailable:", aiSafeString(error?.message || error, 180));
+    }
+  }
+  for (const [key, state] of providerState) {
+    if (key.startsWith(`${scope}:`) && state.until > Date.now()) {
+      states.set(key.slice(scope.length + 1), state);
+    }
+  }
+  return states;
+}
+
+async function persistProviderStates(env, scope, updates) {
+  for (const [provider, state] of updates) {
+    if (state.until > Date.now()) providerState.set(stateKey(scope, provider), state);
+    else providerState.delete(stateKey(scope, provider));
+  }
+  if (!env?.DB?.prepare || !updates.length) return;
+  try {
+    const statements = updates.map(([provider, state]) => env.DB.prepare(
+      `INSERT INTO ${PROVIDER_STATE_TABLE}(system_scope,provider,retry_at,category,updated_at)
+       VALUES(?,?,?,?,CURRENT_TIMESTAMP)
+       ON CONFLICT(system_scope,provider) DO UPDATE SET
+       retry_at=excluded.retry_at,category=excluded.category,updated_at=CURRENT_TIMESTAMP`
+    ).bind(scope, provider, state.until, state.category));
+    if (typeof env.DB.batch === "function") await env.DB.batch(statements);
+    else for (const statement of statements) await statement.run();
+  } catch (error) {
+    console.warn("[AI provider state] D1 write unavailable:", aiSafeString(error?.message || error, 180));
+  }
 }
 
 function extractText(result) {
@@ -209,7 +260,8 @@ async function callCloudflare(env, messages, temperature, maxTokens, model) {
     ]);
   } catch (error) {
     if (error instanceof ProviderError) throw error;
-    const message = aiSafeString(error?.message || error, 400);
+    const message = aiSafeString(error?.message || error, 700);
+    if (isCloudflareDailyQuota(message)) throw new ProviderError("Cloudflare Workers AI", "daily_quota", message);
     if (/quota|rate.?limit|429/i.test(message)) throw new ProviderError("Cloudflare Workers AI", "rate_limit", message);
     if (/timeout|network|fetch|temporar|5\d\d/i.test(message)) throw new ProviderError("Cloudflare Workers AI", "temporary", message);
     throw new ProviderError("Cloudflare Workers AI", "unavailable", message);
@@ -266,43 +318,50 @@ export async function runAIWithRetry(env, messages, temperature = undefined, max
   const providers = scope === "bot"
     ? [cloudflareProvider, ...alternativeProviders]
     : [...alternativeProviders, cloudflareProvider];
-  // Endless logical cycle: Cloudflare remains first and is re-probed each cycle.
-  // Provider cooldowns temporarily skip unavailable providers, but do not end the cycle.
-  // The platform (Worker execution limits) can still terminate a single invocation.
+  // Provider rotation is logically continuous across webhook invocations, but
+  // each Worker invocation performs at most one ordered pass. An unbounded loop
+  // here can exhaust CPU/subrequests and terminate the user's webhook.
+  // Cooldowns are persisted in D1 so the next message resumes the same rotation.
+  const savedStates = await loadProviderStates(env, scope);
+  const updates = [];
   const failures = [];
-  while (true) {
-    let attemptedThisCycle = false;
-    let nextCooldownMs = Infinity;
-    for (const provider of providers) {
-      const state = providerState.get(stateKey(scope, provider.name));
-      if (state && state.until > Date.now()) {
-        nextCooldownMs = Math.min(nextCooldownMs, state.until - Date.now());
-        failures.push(`${provider.name}: temporarily skipped (${state.category})`);
-        continue;
-      }
-      if (state) providerState.delete(stateKey(scope, provider.name));
-      attemptedThisCycle = true;
-      try {
-        const raw = await provider.call();
-        const parsed = parseAIResponse(raw);
-        console.info(`[AI success][${scope}][${provider.name}][${aiSafeString(provider.model, 120)}]`);
-        return parsed;
-      } catch (error) {
-        const failure = error instanceof ProviderError
-          ? error
-          : new ProviderError(provider.name, "internal", aiSafeString(error?.message || error, 350));
-        logProviderFailure(scope, provider.name, failure);
-        failures.push(`${provider.name}: ${failure.category}`);
-        // Even fatal/internal failures from one provider must not stop fallback.
-        // Cool down to avoid hammering providers, then continue the cycle.
-        pauseProvider(scope, provider.name,
-          failure.category === "fatal" || failure.category === "internal" ? "temporary" : failure.category,
-          failure.retryAfterMs);
-      }
+  const now = Date.now();
+  let attempted = 0;
+
+  for (const provider of providers) {
+    const state = savedStates.get(provider.name);
+    if (state && state.until > now) {
+      failures.push(`${provider.name}: cooling down (${state.category}, retry after ${new Date(state.until).toISOString()})`);
+      continue;
     }
-    if (!attemptedThisCycle) {
-      const waitMs = Number.isFinite(nextCooldownMs) ? Math.max(250, nextCooldownMs) : 1000;
-      await new Promise(resolve => setTimeout(resolve, Math.min(waitMs, 60_000)));
+
+    attempted++;
+    try {
+      const raw = await provider.call();
+      const parsed = parseAIResponse(raw);
+      if (state || providerState.has(stateKey(scope, provider.name))) {
+        updates.push([provider.name, { until: 0, category: "healthy" }]);
+      }
+      console.info(`[AI success][${scope}][${provider.name}][${aiSafeString(provider.model, 120)}]`);
+      await persistProviderStates(env, scope, updates);
+      return parsed;
+    } catch (error) {
+      const failure = error instanceof ProviderError
+        ? error
+        : new ProviderError(provider.name, "internal", aiSafeString(error?.message || error, 350));
+      logProviderFailure(scope, provider.name, failure);
+      failures.push(`${provider.name}: ${failure.category}`);
+      updates.push([provider.name, buildProviderPause(provider.name, failure.category, failure.retryAfterMs, Date.now())]);
     }
   }
+
+  await persistProviderStates(env, scope, updates);
+
+  if (attempted === 0) {
+    const nextRetry = Math.min(...[...savedStates.values()].map(state => state.until).filter(value => value > now));
+    throw new Error(`All ${scope} AI providers are temporarily unavailable; rotation will resume automatically on the next request${Number.isFinite(nextRetry) ? ` (next retry after ${new Date(nextRetry).toISOString()})` : ""}.`);
+  }
+
+  throw new Error(`All ${scope} AI providers failed in this rotation pass. ${failures.join(" | ")}. The next request will continue the provider rotation automatically.`);
+
 }
