@@ -27,7 +27,7 @@ import { ensureAdditionalSchemaOnce } from "../shared/system-schema.js";
 
 /*
  * DAKI Telegram Business + Group Assistant
- * Version: 3.1.3
+ * Version: 3.1.4
  * Cloudflare Worker bindings:
  *   AI  - Workers AI
  *   DB  - D1 database (daki-db)
@@ -202,6 +202,18 @@ const BOT_ONLY_SCHEMA = [
     challenge_id INTEGER NOT NULL, chat_id TEXT NOT NULL, user_id TEXT NOT NULL,
     display_name TEXT NOT NULL, answer TEXT NOT NULL, submitted_at TEXT DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY(challenge_id,user_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS system_bot_group_challenge_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, challenge_id INTEGER NOT NULL, chat_id TEXT NOT NULL,
+    user_id TEXT NOT NULL, display_name TEXT NOT NULL, answer TEXT NOT NULL,
+    is_correct INTEGER NOT NULL DEFAULT 0, points INTEGER NOT NULL DEFAULT 0,
+    submitted_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_group_challenge_attempts_rank
+    ON system_bot_group_challenge_attempts(challenge_id,user_id,is_correct,submitted_at)`,
+  `CREATE TABLE IF NOT EXISTS system_bot_group_challenge_meta (
+    challenge_id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL,
+    correct_answer TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP
   )`,
   `CREATE TABLE IF NOT EXISTS system_group_instruction_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, system_scope TEXT NOT NULL CHECK(system_scope='bot'),
@@ -657,7 +669,7 @@ async function renderPanel(env,query,section="home") {
     const items = (rows.results||[]).map((r,i)=>`${i+1}. /${safeString(r.command_name,40)} — ${r.enabled?"مفعّل":"متوقف"} — ${safeString(r.description||r.category,80)}`);
     const keyboard=(rows.results||[]).flatMap(r=>[[{text:`${r.enabled?"إيقاف":"تفعيل"} /${r.command_name}`,callback_data:`panel:content:toggle:${r.command_name}`},{text:`حذف /${r.command_name}`,callback_data:`panel:content:deleteask:${r.command_name}`}]]);
     keyboard.push([{text:"إضافة أمر مخصص",callback_data:"panel:input:custom_command"}]);
-    return editPanelMessage(env,query,panelText("إدارة المحتوى","الأوامر المخصصة","تعديل أوامر Bot النصية فقط. صيغة الإضافة: command | الوصف | الرد | رتبة 0/1/3/4/5.",items.length?items:["لا توجد أوامر مخصصة مسجلة."]),panelMarkup(keyboard));
+    return editPanelMessage(env,query,panelText("إدارة المحتوى","الأوامر المخصصة","تعديل أوامر Bot النصية فقط. عند الإضافة أرسل أربعة أسطر: اسم الأمر، الوصف، الرد، الرتبة.",items.length?items:["لا توجد أوامر مخصصة مسجلة."]),panelMarkup(keyboard));
   }
   if (section === "roles") {
     const rows = await env.DB.prepare("SELECT user_id,role,added_by,created_at FROM system_admins WHERE system_scope='bot' ORDER BY created_at DESC LIMIT 20").all();
@@ -839,7 +851,7 @@ async function groupSettingsAuthorized(env,chatId,actorId) {
   return member?.status==="creator";
 }
 async function exportGroupData(env,chatId) {
-  const tables=["system_groups","system_group_settings","system_group_rate_limits","system_group_command_settings","system_group_bans","system_group_instructions","system_group_usage_stats","system_group_instruction_archive","system_group_alerts","system_group_instruction_events","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries","system_mutes"];
+  const tables=["system_groups","system_group_settings","system_group_rate_limits","system_group_command_settings","system_group_bans","system_group_instructions","system_group_usage_stats","system_group_instruction_archive","system_group_alerts","system_group_instruction_events","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries","system_bot_group_challenge_attempts","system_bot_group_challenge_meta","system_mutes"];
   const data={scope:"bot",chat_id:String(chatId),exported_at:new Date().toISOString(),tables:{}};
   for(const table of tables) {
     const exists=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").bind(table).first();
@@ -864,7 +876,7 @@ async function exportGroupData(env,chatId) {
 }
 async function deleteGroupBotData(env,chatId) {
   let failedFiles=0;
-  const tables=["system_group_rate_limits","system_group_command_settings","system_group_bans","system_group_instructions","system_group_usage_stats","system_group_instruction_archive","system_group_alerts","system_group_settings","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries"];
+  const tables=["system_group_rate_limits","system_group_command_settings","system_group_bans","system_group_instructions","system_group_usage_stats","system_group_instruction_archive","system_group_alerts","system_group_settings","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries","system_bot_group_challenge_attempts","system_bot_group_challenge_meta"];
   for(const table of tables) {
     const columns=await env.DB.prepare(`PRAGMA table_info(${table})`).all().catch(()=>({results:[]}));
     const hasScope=(columns.results||[]).some(c=>c.name==="system_scope");
@@ -872,6 +884,7 @@ async function deleteGroupBotData(env,chatId) {
   }
   await env.DB.prepare("DELETE FROM system_mutes WHERE system_scope='bot' AND chat_id=?").bind(String(chatId)).run().catch(()=>{});
   await env.DB.prepare("DELETE FROM system_group_instruction_events WHERE system_scope='bot' AND chat_id=?").bind(String(chatId)).run().catch(()=>{});
+  await env.DB.prepare("DELETE FROM system_bot_group_challenge_attempts WHERE chat_id=?").bind(String(chatId)).run().catch(()=>{});
   await env.DB.prepare("DELETE FROM system_bot_group_challenge_entries WHERE chat_id=?").bind(String(chatId)).run().catch(()=>{});
   await env.DB.prepare("DELETE FROM system_bot_group_challenges WHERE chat_id=?").bind(String(chatId)).run().catch(()=>{});
   await env.DB.prepare("DELETE FROM system_bot_group_activity_daily WHERE chat_id=?").bind(String(chatId)).run().catch(()=>{});
@@ -901,36 +914,95 @@ async function processPanelPending(env,msg) {
   if(pending.type === "group_instruction" && (msg.new_chat_members?.length || msg.left_chat_member || !msg.text)) return false;
 
   if(msg.chat.type!=="private") {
-    if(!["group_instruction","group_alert","group_challenge"].includes(pending.type) || String(pending.chat_id)!==String(msg.chat.id)) return false;
-    const authorized=(pending.type==="group_instruction" || pending.type==="group_challenge")
+    if(!["group_instruction","group_alert","group_alert_hours","group_alert_content","group_challenge","group_challenge_title","group_challenge_question","group_challenge_answer","group_challenge_hours"].includes(pending.type) || String(pending.chat_id)!==String(msg.chat.id)) return false;
+    const authorized=(pending.type==="group_instruction" || pending.type.startsWith("group_challenge"))
       ? await groupAdmin(env,msg.chat.id,userId)
       : await groupSettingsAuthorized(env,msg.chat.id,userId);
     if(!authorized) return false;
     if(!msg.text || String(msg.text).trim().startsWith("/")) return true;
 
     if(pending.type==="group_alert") {
-      const match=String(msg.text).trim().match(/^(\d{1,3})\s*[|｜]\s*([\s\S]{1,2500})$/);
-      if(!match) { await sendMessage(env,msg.chat.id,"الصيغة المطلوبة: عدد الساعات | نص التنبيه. الحد الأدنى 10 ساعات.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}}); return true; }
-      const hours=Number(match[1]);
-      if(!Number.isInteger(hours)||hours<10||hours>720) { await sendMessage(env,msg.chat.id,"لا يمكن ضبط تنبيه بأقل من 10 ساعات. هذا الحد يمنع إزعاج المجموعة.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}}); return true; }
+      const hours=Number(String(msg.text).trim().match(/^\d{1,3}$/)?.[0]);
+      if(!Number.isInteger(hours)||hours<10||hours>720) { await sendMessage(env,msg.chat.id,"أرسل عدد الساعات من 10 إلى 720.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}}); return true; }
+      await setPanelPending(env,userId,{...pending,type:"group_alert_content",hours});
+      await sendMessage(env,msg.chat.id,`أرسل الآن نص التنبيه الذي سيُنشر كل ${hours} ساعة.`,{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+      return true;
+    }
+    if(pending.type==="group_alert_hours") {
+      const hours=Number(String(msg.text).trim().match(/\d{1,3}/)?.[0]);
+      if(!Number.isInteger(hours)||hours<10||hours>720) {
+        await sendMessage(env,msg.chat.id,"أرسل عدد الساعات من 10 إلى 720.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+        return true;
+      }
+      await setPanelPending(env,userId,{...pending,type:"group_alert_content",hours});
+      await sendMessage(env,msg.chat.id,`حسناً. أرسل الآن نص التنبيه الذي سيُنشر كل ${hours} ساعة.`,{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+      return true;
+    }
+    if(pending.type==="group_alert_content") {
+      const content=String(msg.text).trim();
+      if(!content || content.length>2500) {
+        await sendMessage(env,msg.chat.id,"أرسل نصاً للتنبيه لا يتجاوز 2500 حرف.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+        return true;
+      }
+      const hours=Number(pending.hours);
       const next=new Date(Date.now()+hours*3600000).toISOString();
-      await env.DB.prepare("INSERT INTO system_group_alerts(system_scope,chat_id,content,interval_hours,next_run_at,created_by) VALUES('bot',?,?,?,?,?)").bind(String(pending.chat_id),match[2].trim(),hours,next,userId).run();
+      await env.DB.prepare("INSERT INTO system_group_alerts(system_scope,chat_id,content,interval_hours,next_run_at,created_by) VALUES('bot',?,?,?,?,?)").bind(String(pending.chat_id),content,hours,next,userId).run();
       await clearPanelPending(env,userId);
       if(pending.panel_message_id) await editBotPanel(env,pending.chat_id,pending.panel_message_id,panelText("تم تفعيل التنبيه الدوري",`الفاصل: كل ${hours} ساعة`,`سيُنشر أول تنبيه بعد ${hours} ساعة.`),{inline_keyboard:[[{text:"رجوع لإعدادات المجموعة",callback_data:`group:settings:${pending.chat_id}`}]]}).catch(()=>{});
       await sendMessage(env,msg.chat.id,"تم حفظ التنبيه الدوري.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
       return true;
     }
     if(pending.type==="group_challenge") {
-      const match=String(msg.text).trim().match(/^([^|｜]{2,100})\s*[|｜]\s*(\d{1,3})\s*[|｜]\s*([\s\S]{0,1500})$/);
-      if(!match) { await sendMessage(env,msg.chat.id,"الصيغة المطلوبة: عنوان التحدي | عدد الساعات | وصف أو سؤال التحدي.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}}); return true; }
-      const hours=Number(match[2]);
-      if(!Number.isInteger(hours)||hours<1||hours>168) { await sendMessage(env,msg.chat.id,"مدة التحدي يجب أن تكون من ساعة إلى 168 ساعة.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}}); return true; }
+      const title=String(msg.text).trim();
+      if(title.length<2||title.length>100) { await sendMessage(env,msg.chat.id,"عنوان التحدي يجب أن يكون بين حرفين و100 حرف.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}}); return true; }
+      await setPanelPending(env,userId,{...pending,type:"group_challenge_question",title});
+      await sendMessage(env,msg.chat.id,"أرسل سؤال التحدي أو وصفه.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+      return true;
+    }
+    if(pending.type==="group_challenge_title") {
+      const title=String(msg.text).trim();
+      if(title.length<2||title.length>100) {
+        await sendMessage(env,msg.chat.id,"عنوان التحدي يجب أن يكون بين حرفين و100 حرف.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+        return true;
+      }
+      await setPanelPending(env,userId,{...pending,type:"group_challenge_question",title});
+      await sendMessage(env,msg.chat.id,"أرسل سؤال التحدي أو وصفه.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+      return true;
+    }
+    if(pending.type==="group_challenge_question") {
+      const question=String(msg.text).trim();
+      if(!question||question.length>1500) {
+        await sendMessage(env,msg.chat.id,"أرسل سؤالاً أو وصفاً لا يتجاوز 1500 حرف.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+        return true;
+      }
+      await setPanelPending(env,userId,{...pending,type:"group_challenge_answer",question});
+      await sendMessage(env,msg.chat.id,"أرسل الإجابة الصحيحة لاحتساب النقاط، أو أرسل «تخطي» لتحدٍ مفتوح.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+      return true;
+    }
+    if(pending.type==="group_challenge_answer") {
+      const correctAnswer=/^(?:تخطي|تجاوز|skip)$/i.test(String(msg.text).trim())?"":String(msg.text).trim();
+      if(correctAnswer.length>300) {
+        await sendMessage(env,msg.chat.id,"الإجابة الصحيحة لا تتجاوز 300 حرف.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+        return true;
+      }
+      await setPanelPending(env,userId,{...pending,type:"group_challenge_hours",correct_answer:correctAnswer});
+      await sendMessage(env,msg.chat.id,"كم ساعة يستمر التحدي؟ أرسل رقماً من 1 إلى 168.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+      return true;
+    }
+    if(pending.type==="group_challenge_hours") {
+      const hours=Number(String(msg.text).trim().match(/\d{1,3}/)?.[0]);
+      if(!Number.isInteger(hours)||hours<1||hours>168) {
+        await sendMessage(env,msg.chat.id,"مدة التحدي من ساعة إلى 168 ساعة.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+        return true;
+      }
       const endsAt=new Date(Date.now()+hours*3600000).toISOString();
       await env.DB.prepare("UPDATE system_bot_group_challenges SET status='closed' WHERE chat_id=? AND status='active'").bind(String(pending.chat_id)).run();
-      await env.DB.prepare("INSERT INTO system_bot_group_challenges(chat_id,title,description,ends_at,created_by) VALUES(?,?,?,?,?)").bind(String(pending.chat_id),match[1].trim(),match[3].trim(),endsAt,userId).run();
+      const created=await env.DB.prepare("INSERT INTO system_bot_group_challenges(chat_id,title,description,ends_at,created_by) VALUES(?,?,?,?,?) RETURNING id").bind(String(pending.chat_id),pending.title,pending.question,endsAt,userId).first();
+      const challengeId=Number(created?.id||0);
+      if(challengeId) await env.DB.prepare("INSERT OR REPLACE INTO system_bot_group_challenge_meta(challenge_id,chat_id,correct_answer) VALUES(?,?,?)").bind(challengeId,String(pending.chat_id),pending.correct_answer||"").run();
       await clearPanelPending(env,userId);
-      if(pending.panel_message_id) await editBotPanel(env,pending.chat_id,pending.panel_message_id,panelText("تم إنشاء التحدي","بدأت المشاركة",`العنوان: ${match[1].trim()}`, [`المدة: ${hours} ساعة`, "للمشاركة أرسل: جواب: ثم إجابتك"]),{inline_keyboard:[[{text:"عرض التحدي",callback_data:`group:challenge:${pending.chat_id}`}]]}).catch(()=>{});
-      await sendMessage(env,msg.chat.id,`بدأ تحدٍ جديد: ${match[1].trim()}\nللمشاركة أرسل: جواب: ثم إجابتك`,{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+      if(pending.panel_message_id) await editBotPanel(env,pending.chat_id,pending.panel_message_id,panelText("تم إنشاء التحدي","بدأت المشاركة",`العنوان: ${pending.title}`, [`المدة: ${hours} ساعة`,pending.correct_answer?"تحدٍ بإجابة صحيحة ونقاط.":"تحدٍ مفتوح للمشاركة.","للمشاركة أرسل: جواب: ثم إجابتك."]),{inline_keyboard:[[{text:"عرض التحدي",callback_data:`group:challenge:${pending.chat_id}`}]]}).catch(()=>{});
+      await sendMessage(env,msg.chat.id,`بدأ تحدٍ جديد: ${pending.title}\n${pending.question}\nأرسل إجابتك بصيغة «جواب: إجابتك».`,{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
       return true;
     }
 
@@ -950,8 +1022,8 @@ async function processPanelPending(env,msg) {
 
   if(userId!==OWNER_ID && !(await getAdmin(env,userId))) return false;
   if(["addadmin","removeadmin","role_target"].includes(pending.type) && userId!==OWNER_ID) { await clearPanelPending(env,userId); await sendMessage(env,msg.chat.id,"إدارة المشرفين والرتب متاحة للمالك الرئيسي فقط."); return true; }
-  if(["banuser","unbanuser"].includes(pending.type) && userId!==OWNER_ID && !(await hasPermission(env,userId,"users.ban"))) { await clearPanelPending(env,userId); await sendMessage(env,msg.chat.id,"لم تعد لديك صلاحية إدارة الحظر."); return true; }
-  if(pending.type==="custom_command" && userId!==OWNER_ID && !(await hasPermission(env,userId,"commands.manage"))) { await clearPanelPending(env,userId); await sendMessage(env,msg.chat.id,"لم تعد لديك صلاحية إدارة الأوامر."); return true; }
+  if(["banuser","banuser_reason","unbanuser"].includes(pending.type) && userId!==OWNER_ID && !(await hasPermission(env,userId,"users.ban"))) { await clearPanelPending(env,userId); await sendMessage(env,msg.chat.id,"لم تعد لديك صلاحية إدارة الحظر."); return true; }
+  if(String(pending.type||"").startsWith("custom_command") && userId!==OWNER_ID && !(await hasPermission(env,userId,"commands.manage"))) { await clearPanelPending(env,userId); await sendMessage(env,msg.chat.id,"لم تعد لديك صلاحية إدارة الأوامر."); return true; }
   if(pending.type==="clearmemory" && userId!==OWNER_ID && !(await hasPermission(env,userId,"users.erase"))) { await clearPanelPending(env,userId); await sendMessage(env,msg.chat.id,"لم تعد لديك صلاحية مسح الذاكرة."); return true; }
   const value=String(msg.text||"").trim();
   if(pending.type==="broadcast") {
@@ -1000,28 +1072,53 @@ async function processPanelPending(env,msg) {
       await sendMessage(env,msg.chat.id,panelText("تأكيد مسح الذاكرة",`المستخدم: ${target}`,"سيتم حذف محادثات Bot والذاكرة طويلة الأمد والتقدم التعليمي لهذا المستخدم فقط."),{reply_markup:{inline_keyboard:[[{text:"تأكيد المسح",callback_data:`panel:memory:clear:${target}`},{text:"إلغاء",callback_data:"panel:memory:cancel"}]]}});
       return true;
     }
-    case "banuser": case "unbanuser": {
-      const [identity,reason=""] = value.split(/\s*[|｜]\s*/,2);
-      let target=String(identity||"").trim();
+    case "banuser": {
+      let target=value;
       if(target.startsWith("@")) { const found=await findUserProfileByUsername(env,"bot",target); target=found?.telegram_user_id||""; }
-      if(!/^\d+$/.test(target) || target===OWNER_ID) { out="المستخدم غير معروف أو محمي. استخدم ID أو username لمستخدم سبق أن فتح البوت."; break; }
-      if(pending.type==="banuser") {
-        await env.DB.prepare("INSERT INTO system_bans(system_scope,user_id,reason,blocked_by) VALUES('bot',?,?,?) ON CONFLICT(system_scope,user_id) DO UPDATE SET reason=excluded.reason,blocked_by=excluded.blocked_by,created_at=CURRENT_TIMESTAMP").bind(target,safeString(reason||"حظر من لوحة الإدارة",500),userId).run();
-        await audit(env,userId,"panel_user_ban",target,safeString(reason,500)); out=`تم حظر المستخدم ${target} من استخدام DAKI.`;
-      } else {
-        const result=await env.DB.prepare("DELETE FROM system_bans WHERE system_scope='bot' AND user_id=?").bind(target).run();
-        await audit(env,userId,"panel_user_unban",target); out=Number(result.meta?.changes||0)?`تم فك حظر المستخدم ${target}.`:`المستخدم ${target} غير موجود في قائمة الحظر.`;
-      }
+      if(!/^\d+$/.test(target) || target===OWNER_ID) { out="المستخدم غير معروف أو محمي. أرسل ID أو username لمستخدم سبق أن فتح البوت."; break; }
+      await setPanelPending(env,userId,{...pending,type:"banuser_reason",target});
+      await sendMessage(env,msg.chat.id,`المستخدم: ${target}\nأرسل سبب الحظر، أو أرسل «تخطي» لاستخدام السبب الافتراضي.`);
+      return true;
+    }
+    case "banuser_reason": {
+      const reason=/^(?:تخطي|skip)$/i.test(value)?"حظر من لوحة الإدارة":safeString(value,500);
+      await env.DB.prepare("INSERT INTO system_bans(system_scope,user_id,reason,blocked_by) VALUES('bot',?,?,?) ON CONFLICT(system_scope,user_id) DO UPDATE SET reason=excluded.reason,blocked_by=excluded.blocked_by,created_at=CURRENT_TIMESTAMP").bind(String(pending.target),reason,userId).run();
+      await audit(env,userId,"panel_user_ban",String(pending.target),reason);
+      out=`تم حظر المستخدم ${pending.target} من استخدام DAKI.`;
       break;
     }
-    case "custom_command": {
-      const parts=value.split(/\s*[|｜]\s*/,4);
-      const name=String(parts[0]||"").replace(/^\//,"").toLowerCase();
-      const description=String(parts[1]||"").trim();
-      const response=String(parts[2]||"").trim();
-      const rank=Number(parts[3]);
-      if(!/^[a-z0-9_]{2,24}$/.test(name)||!description||!response||![0,1,3,4,5].includes(rank)) { out="الصيغة غير صحيحة. استخدم: command | الوصف | نص الرد | رتبة 0/1/3/4/5."; break; }
-      await env.DB.prepare("INSERT INTO system_custom_commands(system_scope,command_name,category,description,response_text,min_rank,enabled,created_by) VALUES('bot',?,'custom',?,?,?,1,?) ON CONFLICT(system_scope,command_name) DO UPDATE SET category='custom',description=excluded.description,response_text=excluded.response_text,min_rank=excluded.min_rank,enabled=1,updated_at=CURRENT_TIMESTAMP").bind(name,safeString(description,100),safeString(response,3500),rank,userId).run();
+    case "unbanuser": {
+      let target=value;
+      if(target.startsWith("@")) { const found=await findUserProfileByUsername(env,"bot",target); target=found?.telegram_user_id||""; }
+      if(!/^\d+$/.test(target) || target===OWNER_ID) { out="المستخدم غير معروف أو محمي. استخدم ID أو username لمستخدم سبق أن فتح البوت."; break; }
+      const result=await env.DB.prepare("DELETE FROM system_bans WHERE system_scope='bot' AND user_id=?").bind(target).run();
+      await audit(env,userId,"panel_user_unban",target); out=Number(result.meta?.changes||0)?`تم فك حظر المستخدم ${target}.`:`المستخدم ${target} غير موجود في قائمة الحظر.`;
+      break;
+    }
+    case "custom_command": case "custom_command_name": {
+      const name=value.replace(/^\//,"").toLowerCase();
+      if(!/^[a-z0-9_]{2,24}$/.test(name)) { out="اسم الأمر يجب أن يكون من 2 إلى 24 حرفاً إنجليزياً أو رقماً أو _ ."; break; }
+      await setPanelPending(env,userId,{...pending,type:"custom_command_description",command_name:name});
+      await sendMessage(env,msg.chat.id,"أرسل وصفاً مختصراً للأمر (حتى 100 حرف). ");
+      return true;
+    }
+    case "custom_command_description": {
+      if(!value||value.length>100) { out="الوصف مطلوب ولا يتجاوز 100 حرف."; break; }
+      await setPanelPending(env,userId,{...pending,type:"custom_command_response",description:value});
+      await sendMessage(env,msg.chat.id,"أرسل نص الرد الذي سيعرضه البوت (حتى 3500 حرف). ");
+      return true;
+    }
+    case "custom_command_response": {
+      if(!value||value.length>3500) { out="نص الرد مطلوب ولا يتجاوز 3500 حرف."; break; }
+      await setPanelPending(env,userId,{...pending,type:"custom_command_rank",response:value});
+      await sendMessage(env,msg.chat.id,"اختر رتبة استخدام الأمر بإرسال رقم واحد: 0 أو 1 أو 3 أو 4 أو 5.");
+      return true;
+    }
+    case "custom_command_rank": {
+      const rank=Number(value);
+      if(![0,1,3,4,5].includes(rank)) { out="الرتبة غير صحيحة. أرسل 0 أو 1 أو 3 أو 4 أو 5."; break; }
+      const name=String(pending.command_name||"");
+      await env.DB.prepare("INSERT INTO system_custom_commands(system_scope,command_name,category,description,response_text,min_rank,enabled,created_by) VALUES('bot',?,'custom',?,?,?,1,?) ON CONFLICT(system_scope,command_name) DO UPDATE SET category='custom',description=excluded.description,response_text=excluded.response_text,min_rank=excluded.min_rank,enabled=1,updated_at=CURRENT_TIMESTAMP").bind(name,safeString(pending.description,100),safeString(pending.response,3500),rank,userId).run();
       await audit(env,userId,"custom_command_upsert",name,"",`rank=${rank}`); out=`تم حفظ الأمر /${name} وتفعيله.`; break;
     }
     case "role_target": {
@@ -1099,33 +1196,43 @@ async function processGroupPanelCallback(env,query,data) {
       COUNT(DISTINCT CASE WHEN event_date>=date('now','-6 days') THEN user_id END) AS active_7d,
       COUNT(DISTINCT CASE WHEN event_date>=date('now','-29 days') THEN user_id END) AS active_30d
       FROM system_bot_group_activity_daily WHERE chat_id=?`).bind(String(chatId)).first();
-    const text=panelText("لوحة النشاط","ملخص المجموعة","إحصاءات الرسائل والأعضاء النشطين من البيانات التي بدأ البوت بجمعها.",[
-      `الرسائل خلال 7 أيام: ${Number(stats?.messages_7d||0)}`,
-      `الرسائل خلال 30 يوماً: ${Number(stats?.messages_30d||0)}`,
-      `الأعضاء النشطون خلال 7 أيام: ${Number(stats?.active_7d||0)}`,
-      `الأعضاء النشطون خلال 30 يوماً: ${Number(stats?.active_30d||0)}`,
-      "لا تتوفر بيانات تاريخية قبل تفعيل هذا الإصدار."
-    ]);
+    const text=panelText("نشاط المجموعة","",`آخر 7 أيام
+• الرسائل: ${Number(stats?.messages_7d||0)}
+• الأعضاء النشطون: ${Number(stats?.active_7d||0)}
+
+آخر 30 يوماً
+• الرسائل: ${Number(stats?.messages_30d||0)}
+• الأعضاء النشطون: ${Number(stats?.active_30d||0)}
+
+البيانات متاحة منذ تفعيل نظام التتبع.`);
     await edit(text,{inline_keyboard:[[{text:"تحديث",callback_data:`group:activity:${chatId}`}],[{text:"رجوع",callback_data:`group:back:${chatId}`}]]}); return true;
   }
   if(action==="challenge") {
     const challenge=await env.DB.prepare("SELECT id,title,description,ends_at FROM system_bot_group_challenges WHERE chat_id=? AND status='active' AND datetime(ends_at)>datetime('now') ORDER BY id DESC LIMIT 1").bind(String(chatId)).first();
+    const latest=challenge||await env.DB.prepare("SELECT id,title,description,ends_at,status FROM system_bot_group_challenges WHERE chat_id=? ORDER BY id DESC LIMIT 1").bind(String(chatId)).first();
     const rows=[[{text:"إنشاء تحدٍ",callback_data:`group:challengecreate:${chatId}`}]];
-    if(challenge) rows.push([{text:"المشاركات والترتيب",callback_data:`group:challengeboard:${chatId}`}],[{text:"إنهاء التحدي",callback_data:`group:challengeclose:${chatId}:${challenge.id}`}]);
+    if(latest) rows.push([{text:"المشاركات والترتيب",callback_data:`group:challengeboard:${chatId}`}]);
+    if(challenge) rows.push([{text:"إنهاء التحدي",callback_data:`group:challengeclose:${chatId}:${challenge.id}`}]);
     rows.push([{text:"رجوع",callback_data:`group:back:${chatId}`}]);
-    const desc=challenge?`التحدي الحالي: ${challenge.title}`:"لا يوجد تحدٍ نشط حالياً.";
-    await edit(panelText("تحدي المجموعة","تحدٍ بالمشاركة",desc,challenge?[challenge.description||"لا يوجد وصف إضافي.",`ينتهي: ${challenge.ends_at}`]:["أنشئ تحدياً بعنوان ومدة، ثم يشارك الأعضاء برسالة تبدأ بـ جواب:"] ),{inline_keyboard:rows}); return true;
+    const desc=challenge?`التحدي الحالي: ${challenge.title}`:latest?`آخر تحدٍ: ${latest.title} (منتهٍ)`:"لا يوجد تحدٍ نشط حالياً.";
+    await edit(panelText("تحدي المجموعة","",desc,latest?[latest.description||"لا يوجد وصف إضافي.",`ينتهي: ${latest.ends_at}`,"المشاركة بإرسال: جواب: ثم إجابتك."]:["أنشئ تحدياً عبر خطوات قصيرة، ويمكن احتساب الإجابات الصحيحة بالنقاط."]),{inline_keyboard:rows}); return true;
   }
   if(action==="challengecreate") {
-    await setPanelPending(env,actor,{type:"group_challenge",chat_id:chatId,panel_message_id:messageId});
-    await edit(panelText("إنشاء تحدٍ","إعداد التحدي","أرسل البيانات في رسالة واحدة بهذا التنسيق:",["عنوان التحدي | عدد الساعات | وصف أو سؤال التحدي","المدة من ساعة إلى 168 ساعة."]),{inline_keyboard:[[{text:"إلغاء",callback_data:`group:challenge:${chatId}`}]]}); return true;
+    await setPanelPending(env,actor,{type:"group_challenge_title",chat_id:chatId,panel_message_id:messageId});
+    await edit(panelText("إنشاء تحدٍ","الخطوة 1 من 4","أرسل عنوان التحدي."),{inline_keyboard:[[{text:"إلغاء",callback_data:`group:challenge:${chatId}`}]]}); return true;
   }
   if(action==="challengeboard") {
-    const challenge=await env.DB.prepare("SELECT id,title,description,ends_at FROM system_bot_group_challenges WHERE chat_id=? AND status='active' AND datetime(ends_at)>datetime('now') ORDER BY id DESC LIMIT 1").bind(String(chatId)).first();
-    if(!challenge) { await edit(panelText("المشاركات","لا يوجد تحدٍ نشط","أنشئ تحدياً أولاً."),{inline_keyboard:[[{text:"رجوع",callback_data:`group:challenge:${chatId}`}]]}); return true; }
-    const entries=await env.DB.prepare("SELECT display_name,submitted_at FROM system_bot_group_challenge_entries WHERE challenge_id=? ORDER BY submitted_at ASC LIMIT 50").bind(challenge.id).all();
-    const names=(entries.results||[]).map((r,i)=>`${i+1}. ${safeString(r.display_name,60)} — ${String(r.submitted_at||"").slice(0,16)}`);
-    await edit(panelText("المشاركات","ترتيب المشاركة",`التحدي: ${challenge.title}`,names.length?names:["لم يشارك أحد بعد."]),{inline_keyboard:[[{text:"تحديث",callback_data:`group:challengeboard:${chatId}`}],[{text:"رجوع",callback_data:`group:challenge:${chatId}`}]]}); return true;
+    const challenge=await env.DB.prepare("SELECT id,title,description,ends_at FROM system_bot_group_challenges WHERE chat_id=? ORDER BY id DESC LIMIT 1").bind(String(chatId)).first();
+    if(!challenge) { await edit(panelText("المشاركات","لا يوجد تحدٍ","أنشئ تحدياً أولاً."),{inline_keyboard:[[{text:"رجوع",callback_data:`group:challenge:${chatId}`}]]}); return true; }
+    const entries=await env.DB.prepare(`SELECT e.user_id,e.display_name,e.answer,e.submitted_at,
+      COALESCE(SUM(a.points),0) AS score,COUNT(a.id) AS attempts
+      FROM system_bot_group_challenge_entries e
+      LEFT JOIN system_bot_group_challenge_attempts a
+        ON a.challenge_id=e.challenge_id AND a.user_id=e.user_id
+      WHERE e.challenge_id=? GROUP BY e.user_id,e.display_name,e.answer,e.submitted_at
+      ORDER BY score DESC,e.submitted_at ASC LIMIT 100`).bind(challenge.id).all();
+    const names=(entries.results||[]).map((r,i)=>`${i+1}. ${safeString(r.display_name,60)} — ${Number(r.score||0)} نقطة${Number(r.attempts||0)>1?` (${r.attempts} محاولات)`:""}`);
+    await edit(panelText("المشاركات","ترتيب التحدي",`التحدي: ${challenge.title}`,names.length?names:["لم يشارك أحد بعد."]),{inline_keyboard:[[{text:"تحديث",callback_data:`group:challengeboard:${chatId}`}],[{text:"رجوع",callback_data:`group:challenge:${chatId}`}]]}); return true;
   }
   if(action==="challengeclose") {
     const challengeId=Number(parts[3]);
@@ -1172,7 +1279,7 @@ async function processGroupPanelCallback(env,query,data) {
     await edit(panelText("إدارة التنبيهات","تم تحديث الحالة","حالة التنبيهات المسجلة.",items.length?items:["لا توجد تنبيهات مسجلة."]),{inline_keyboard:keyboard}); return true;
   }
   if(action==="alertsoff") { await env.DB.prepare("UPDATE system_group_alerts SET enabled=0 WHERE system_scope='bot' AND chat_id=?").bind(chatId).run(); await edit(panelText("التنبيهات","تم الإيقاف","تم إيقاف جميع التنبيهات الدورية لهذه المجموعة."),{inline_keyboard:[[{text:"إدارة التنبيهات",callback_data:`group:alerts:${chatId}`}],[{text:"رجوع",callback_data:`group:settings:${chatId}`}]]}); return true; }
-  if(action==="alert") { await setPanelPending(env,actor,{type:"group_alert",chat_id:chatId,panel_message_id:messageId}); await edit(panelText("التنبيه الدوري","إعداد الجدولة","أرسل البيانات بهذا الشكل:",["عدد الساعات | نص التنبيه","الحد الأدنى للفاصل: 10 ساعات."]),{inline_keyboard:[[{text:"إلغاء",callback_data:`group:settings:${chatId}`}]]}); return true; }
+  if(action==="alert") { await setPanelPending(env,actor,{type:"group_alert_hours",chat_id:chatId,panel_message_id:messageId}); await edit(panelText("التنبيه الدوري","الخطوة 1 من 2","كم ساعة بين كل تنبيه؟ أرسل رقماً من 10 إلى 720."),{inline_keyboard:[[{text:"إلغاء",callback_data:`group:settings:${chatId}`}]]}); return true; }
   if(action==="clear") { await edit(panelText("حذف بيانات المجموعة",`أهلاً ${query.from.first_name||""}`,"تحذير: سيؤدي التأكيد إلى حذف بيانات المجموعة المحفوظة في نظام البوت نهائياً."),{inline_keyboard:[[{text:"التراجع",callback_data:`group:settings:${chatId}`},{text:"تأكيد الحذف",callback_data:`group:clearconfirm:${chatId}`}]]}); return true; }
   if(action==="clearconfirm") { const result=await deleteGroupBotData(env,chatId); await audit(env,actor,"group_data_delete",chatId,`confirmed; failed_files=${result.failedFiles}`); await edit(panelText(result.failedFiles?"اكتمل الحذف جزئياً":"اكتمل الحذف",result.failedFiles?`تعذر حذف ${result.failedFiles} ملف/ملفات من التخزين.`:"تم حذف بيانات المجموعة المحفوظة في نظام البوت.",result.failedFiles?"راجع سجل الأخطاء قبل اعتبار الحذف مكتملاً.":""),{inline_keyboard:[]}); return true; }
   if(action==="add") { await setPanelPending(env,actor,{type:"group_instruction",chat_id:chatId,panel_message_id:messageId}); await edit(panelText("إضافة تعليمات","سلوك المجموعة","أرسل تعليمات سلوك البوت. ستؤثر في طريقة كلامه وردوده فقط، ولن تنفذ حظراً أو تقييداً أو حذفاً تلقائياً للأعضاء."),{inline_keyboard:[[{text:"إلغاء",callback_data:`group:back:${chatId}`}]]}); return true; }
@@ -1209,13 +1316,13 @@ async function handlePanelCallback(env,query,data) {
     return true;
   }
   if(data==="panel:home") { await renderPanel(env,query,"home"); return true; }
-  if(data.startsWith("panel:input:")) { const type=data.slice("panel:input:".length); if((type==="addadmin"||type==="removeadmin"||type==="role_target")&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"إدارة المشرفين والرتب متاحة للمالك الرئيسي فقط."); return true; } if(type==="clearmemory"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"users.erase"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية مسح ذاكرة المستخدمين."); return true; } if(type.startsWith("welcome_text")&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"instructions.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل رسائل الترحيب."); return true; } if(["subscription_text","subscription_channel","subscription_url"].includes(type)&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل إعدادات الاشتراك."); return true; } if(type==="bot_name"&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"تغيير هوية البوت متاح للمالك الرئيسي فقط."); return true; } if(type==="custom_command"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"commands.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الأوامر."); return true; } await setPanelPending(env,actor,{type}); const prompts={bot_name:"أرسل الاسم الجديد للبوت.",welcome_text:"أرسل رسالة الترحيب العربية الجديدة. استخدم {name} لاسم المستخدم.",welcome_text_ar:"أرسل رسالة الترحيب العربية. استخدم {name} لاسم المستخدم.",welcome_text_en:"Send the English welcome message. Use {name} for the user name.",welcome_text_de:"Sende die deutsche Begrüßung. Verwende {name} für den Namen.",welcome_text_fr:"Envoyez le message d'accueil français. Utilisez {name} pour le nom.",welcome_text_es:"Envía el mensaje de bienvenida en español. Usa {name} para el nombre.",welcome_text_tr:"Türkçe karşılama mesajını gönder. İsim için {name} kullan.",welcome_text_pt:"Envie a mensagem de boas-vindas em português. Use {name} para o nome.",welcome_text_it:"Invia il messaggio di benvenuto in italiano. Usa {name} per il nome.",welcome_text_ru:"Отправьте приветствие на русском. Используйте {name} для имени.",welcome_text_zh:"发送中文欢迎消息。使用 {name} 表示用户姓名。",welcome_text_fa:"پیام خوشامد فارسی را ارسال کنید. از {name} برای نام استفاده کنید.",welcome_text_uk:"Надішліть українське привітання. Використовуйте {name} для імені.",welcome_text_ja:"日本語の歓迎メッセージを送信してください。名前には {name} を使用します。",welcome_text_hi:"हिंदी स्वागत संदेश भेजें। नाम के लिए {name} का उपयोग करें।",welcome_text_id:"Kirim pesan sambutan bahasa Indonesia. Gunakan {name} untuk nama.",addadmin:"أرسل ID أو username لإضافة الأدمن.",removeadmin:"أرسل ID أو username لإزالة الأدمن.",clearmemory:"أرسل ID أو username المستخدم لمسح ذاكرته.",role_target:"أرسل Telegram ID للمستخدم الذي تريد تعيين رتبة له.",custom_command:"أرسل: command | الوصف | نص الرد | رتبة 0 أو 1 أو 3 أو 4 أو 5.",subscription_text:"أرسل رسالة الاشتراك الإجباري.",subscription_channel:"أرسل @username أو ID القناة.",subscription_url:"أرسل رابط القناة."}; await editPanelMessage(env,query,prompts[type]||"أرسل القيمة المطلوبة.",panelMarkup([])); return true; }
-  if(data.startsWith("panel:broadcast:")) { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"broadcast.send"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية الإذاعة."); return true; } const target=data.slice("panel:broadcast:".length); const panelChat=query.message.chat.id, panelMessage=query.message.message_id; if(target==="cancel") { await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await clearPanelPending(env,actor); await editBroadcastMessage(env,query.message,panelText("تم إلغاء الإذاعة","لم يتم إرسال الإعلان."),{inline_keyboard:[]}); return true; } if(target==="confirm") { const row=await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).first(); if(!row) { await editPanelMessage(env,query,panelText("لا توجد إذاعة معلقة","لم يتم العثور على معاينة للإرسال."),panelMarkup([])); return true; } const preview=JSON.parse(row.state_value); await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await editBroadcastMessage(env,query.message,panelText("بدأت الإذاعة","المستهدف: جارٍ الحساب","تم تجهيز الإرسال.",["نجح: 0","فشل: 0"]),{inline_keyboard:[]}); const result=await broadcastSend(env,actor,preview.target,preview,async p=>editBroadcastMessage(env,query.message,panelText("جاري الإذاعة",`المستهدف: ${p.total}`,`تمت المعالجة: ${p.completed}/${p.total}`,[`نجح: ${p.sent}`,`فشل: ${p.failed}`]),{inline_keyboard:[]}).catch(()=>{})); await audit(env,actor,"broadcast",preview.target,"",JSON.stringify(result)); await editBroadcastMessage(env,query.message,panelText("انتهت الإذاعة",`المستهدف: ${result.total}`,`نجح: ${result.sent}`,[`فشل: ${result.failed}`]),{inline_keyboard:[]}); return true; } const prompt=await sendMessage(env,panelChat,panelText("إعداد الإعلان",`الجمهور: ${target==="private"?"الخاص":target==="groups"?"المجموعات":"الجميع"}`,"أرسل نص الإعلان أو صورة مع وصف اختياري. لإضافة أزرار روابط، أضف سطراً ---BUTTONS--- ثم كل زر بصيغة: النص | https://example.com. ستبقى لوحة الإذاعة الأصلية مفتوحة."),{reply_markup:{inline_keyboard:[[{text:"إلغاء",callback_data:"panel:broadcast:cancel"}]]}}); await setPanelPending(env,actor,{type:"broadcast",target,panel_chat_id:panelChat,panel_message_id:panelMessage,prompt_message_id:prompt?.message_id||null}); return true; }
+  if(data.startsWith("panel:input:")) { const type=data.slice("panel:input:".length); if((type==="addadmin"||type==="removeadmin"||type==="role_target")&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"إدارة المشرفين والرتب متاحة للمالك الرئيسي فقط."); return true; } if(type==="clearmemory"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"users.erase"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية مسح ذاكرة المستخدمين."); return true; } if(type.startsWith("welcome_text")&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"instructions.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل رسائل الترحيب."); return true; } if(["subscription_text","subscription_channel","subscription_url"].includes(type)&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل إعدادات الاشتراك."); return true; } if(type==="bot_name"&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"تغيير هوية البوت متاح للمالك الرئيسي فقط."); return true; } if(type==="custom_command"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"commands.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الأوامر."); return true; } await setPanelPending(env,actor,{type:type==="custom_command"?"custom_command_name":type}); const prompts={bot_name:"أرسل الاسم الجديد للبوت.",welcome_text:"أرسل رسالة الترحيب العربية الجديدة. استخدم {name} لاسم المستخدم.",welcome_text_ar:"أرسل رسالة الترحيب العربية. استخدم {name} لاسم المستخدم.",welcome_text_en:"Send the English welcome message. Use {name} for the user name.",welcome_text_de:"Sende die deutsche Begrüßung. Verwende {name} für den Namen.",welcome_text_fr:"Envoyez le message d'accueil français. Utilisez {name} pour le nom.",welcome_text_es:"Envía el mensaje de bienvenida en español. Usa {name} para el nombre.",welcome_text_tr:"Türkçe karşılama mesajını gönder. İsim için {name} kullan.",welcome_text_pt:"Envie a mensagem de boas-vindas em português. Use {name} para o nome.",welcome_text_it:"Invia il messaggio di benvenuto in italiano. Usa {name} per il nome.",welcome_text_ru:"Отправьте приветствие на русском. Используйте {name} для имени.",welcome_text_zh:"发送中文欢迎消息。使用 {name} 表示用户姓名。",welcome_text_fa:"پیام خوشامد فارسی را ارسال کنید. از {name} برای نام استفاده کنید.",welcome_text_uk:"Надішліть українське привітання. Використовуйте {name} для імені.",welcome_text_ja:"日本語の歓迎メッセージを送信してください。名前には {name} を使用します。",welcome_text_hi:"हिंदी स्वागत संदेश भेजें। नाम के लिए {name} का उपयोग करें।",welcome_text_id:"Kirim pesan sambutan bahasa Indonesia. Gunakan {name} untuk nama.",addadmin:"أرسل ID أو username لإضافة الأدمن.",removeadmin:"أرسل ID أو username لإزالة الأدمن.",clearmemory:"أرسل ID أو username المستخدم لمسح ذاكرته.",role_target:"أرسل Telegram ID للمستخدم الذي تريد تعيين رتبة له.",custom_command:"أرسل اسم الأمر فقط دون /، وسأكمل معك بقية الخطوات.",subscription_text:"أرسل رسالة الاشتراك الإجباري.",subscription_channel:"أرسل @username أو ID القناة.",subscription_url:"أرسل رابط القناة."}; await editPanelMessage(env,query,prompts[type]||"أرسل القيمة المطلوبة.",panelMarkup([])); return true; }
+  if(data.startsWith("panel:broadcast:")) { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"broadcast.send"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية الإذاعة."); return true; } const target=data.slice("panel:broadcast:".length); const panelChat=query.message.chat.id, panelMessage=query.message.message_id; if(target==="cancel") { await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await clearPanelPending(env,actor); await editBroadcastMessage(env,query.message,panelText("تم إلغاء الإذاعة","لم يتم إرسال الإعلان."),{inline_keyboard:[]}); return true; } if(target==="confirm") { const row=await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).first(); if(!row) { await editPanelMessage(env,query,panelText("لا توجد إذاعة معلقة","لم يتم العثور على معاينة للإرسال."),panelMarkup([])); return true; } const preview=JSON.parse(row.state_value); await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await editBroadcastMessage(env,query.message,panelText("بدأت الإذاعة","المستهدف: جارٍ الحساب","تم تجهيز الإرسال.",["نجح: 0","فشل: 0"]),{inline_keyboard:[]}); const result=await broadcastSend(env,actor,preview.target,preview,async p=>editBroadcastMessage(env,query.message,panelText("جاري الإذاعة",`المستهدف: ${p.total}`,`تمت المعالجة: ${p.completed}/${p.total}`,[`نجح: ${p.sent}`,`فشل: ${p.failed}`]),{inline_keyboard:[]}).catch(()=>{})); await audit(env,actor,"broadcast",preview.target,"",JSON.stringify(result)); await editBroadcastMessage(env,query.message,panelText("انتهت الإذاعة",`المستهدف: ${result.total}`,`نجح: ${result.sent}`,[`فشل: ${result.failed}`]),{inline_keyboard:[]}); return true; } const prompt=await sendMessage(env,panelChat,panelText("إعداد الإعلان",`الجمهور: ${target==="private"?"الخاص":target==="groups"?"المجموعات":"الجميع"}`,"أرسل نص الإعلان أو صورة مع وصف اختياري. لإضافة أزرار روابط، أضف سطراً ---BUTTONS--- ثم كل زر في سطر بصيغة: اسم الزر: https://example.com. ستبقى لوحة الإذاعة الأصلية مفتوحة."),{reply_markup:{inline_keyboard:[[{text:"إلغاء",callback_data:"panel:broadcast:cancel"}]]}}); await setPanelPending(env,actor,{type:"broadcast",target,panel_chat_id:panelChat,panel_message_id:panelMessage,prompt_message_id:prompt?.message_id||null}); return true; }
   if(data==="panel:ban:add" || data==="panel:ban:remove") {
     if(actor!==OWNER_ID && !(await hasPermission(env,actor,"users.ban"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الحظر."); return true; }
     const type=data.endsWith(":add")?"banuser":"unbanuser";
     await setPanelPending(env,actor,{type});
-    await editPanelMessage(env,query,type==="banuser"?panelText("حظر مستخدم","إدخال البيانات","أرسل ID أو username، ويمكن إضافة السبب بعد فاصل |.","مثال: 123456789 | إساءة استخدام") : panelText("فك الحظر","تحديد المستخدم","أرسل Telegram ID أو username للمستخدم."),panelMarkup([]));
+    await editPanelMessage(env,query,type==="banuser"?panelText("حظر مستخدم","إدخال البيانات","أرسل ID أو username، ويمكن إرسال السبب في سطر ثانٍ." ,"مثال: 123456789\nإساءة استخدام") : panelText("فك الحظر","تحديد المستخدم","أرسل Telegram ID أو username للمستخدم."),panelMarkup([]));
     return true;
   }
   if(data==="panel:emergency:toggle") {
@@ -1385,7 +1492,7 @@ async function handlePanelCallback(env,query,data) {
 async function sendBackup(env, chatId) {
   const tables = ["users","conversations","messages","learning_profiles","recurring_mistakes",
     "admins","admin_custom_commands","blocked_users","warnings","groups","bot_settings","instructions","audit_logs",
-    "alerts","usage_stats","error_logs","backup_logs","mutes","welcome_events","daki_state","system_daki_state","bot_profile_settings","bot_instructions","group_command_settings","system_config","system_instructions","system_bans","system_users","system_bot_registrations","system_blocked_users","system_groups","system_rules","system_rate_limits","system_group_rate_limits","system_group_settings","system_mutes","system_usage_stats","system_learning_profiles","system_warnings","system_group_command_settings","system_command_settings","role_permission_templates","system_custom_commands","system_group_bans","system_broadcast_jobs","system_broadcast_recipients","system_profile_settings","system_backup_logs","system_audit_logs","system_error_logs","system_alerts","system_welcome_events","system_group_instructions","system_group_instruction_archive","system_group_usage_stats","system_group_alerts","system_group_instruction_events","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries"];
+    "alerts","usage_stats","error_logs","backup_logs","mutes","welcome_events","daki_state","system_daki_state","bot_profile_settings","bot_instructions","group_command_settings","system_config","system_instructions","system_bans","system_users","system_bot_registrations","system_blocked_users","system_groups","system_rules","system_rate_limits","system_group_rate_limits","system_group_settings","system_mutes","system_usage_stats","system_learning_profiles","system_warnings","system_group_command_settings","system_command_settings","role_permission_templates","system_custom_commands","system_group_bans","system_broadcast_jobs","system_broadcast_recipients","system_profile_settings","system_backup_logs","system_audit_logs","system_error_logs","system_alerts","system_welcome_events","system_group_instructions","system_group_instruction_archive","system_group_usage_stats","system_group_alerts","system_group_instruction_events","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries","system_bot_group_challenge_attempts","system_bot_group_challenge_meta"];
   const snapshot = await createBackupSnapshot(env, tables, 5000, VERSION, "bot");
   if (snapshot.truncated_tables.length) {
     throw new Error(`تعذر إنشاء نسخة كاملة: تجاوزت الجداول التالية 5000 سجل: ${snapshot.truncated_tables.join(", ")}. يلزم تصدير مجزأ قبل اعتبار النسخة صالحة للاستعادة.`);
@@ -1418,13 +1525,13 @@ async function restoreBackup(env, message, actorId) {
   const backup = await response.json();
   validateBackupSnapshot(backup, ["users","conversations","messages","learning_profiles","recurring_mistakes",
     "admins","admin_custom_commands","blocked_users","warnings","groups","bot_settings","instructions",
-    "audit_logs","alerts","usage_stats","error_logs","backup_logs","mutes","welcome_events","daki_state","system_daki_state","bot_profile_settings","bot_instructions","group_command_settings","system_config","system_instructions","system_bans","system_users","system_bot_registrations","system_blocked_users","system_groups","system_rules","system_rate_limits","system_group_rate_limits","system_group_settings","system_mutes","system_usage_stats","system_learning_profiles","system_warnings","system_group_command_settings","system_command_settings","role_permission_templates","system_custom_commands","system_group_bans","system_broadcast_jobs","system_broadcast_recipients","system_profile_settings","system_backup_logs","system_audit_logs","system_error_logs","system_alerts","system_welcome_events","system_group_instructions","system_group_instruction_archive","system_group_usage_stats","system_group_alerts","system_group_instruction_events","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries"]);
+    "audit_logs","alerts","usage_stats","error_logs","backup_logs","mutes","welcome_events","daki_state","system_daki_state","bot_profile_settings","bot_instructions","group_command_settings","system_config","system_instructions","system_bans","system_users","system_bot_registrations","system_blocked_users","system_groups","system_rules","system_rate_limits","system_group_rate_limits","system_group_settings","system_mutes","system_usage_stats","system_learning_profiles","system_warnings","system_group_command_settings","system_command_settings","role_permission_templates","system_custom_commands","system_group_bans","system_broadcast_jobs","system_broadcast_recipients","system_profile_settings","system_backup_logs","system_audit_logs","system_error_logs","system_alerts","system_welcome_events","system_group_instructions","system_group_instruction_archive","system_group_usage_stats","system_group_alerts","system_group_instruction_events","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries","system_bot_group_challenge_attempts","system_bot_group_challenge_meta"]);
   validateExternalRestoreAvailability(backup, env, "bot");
   // Restore is deliberately merge-only: existing rows are not deleted.
   // Parent tables are restored before dependent message rows.
   const allowed = ["users","conversations","messages","learning_profiles","recurring_mistakes",
     "admins","admin_custom_commands","blocked_users","warnings","groups","bot_settings","instructions",
-    "audit_logs","alerts","usage_stats","error_logs","backup_logs","mutes","welcome_events","daki_state","system_daki_state","bot_profile_settings","bot_instructions","group_command_settings","system_config","system_instructions","system_bans","system_users","system_bot_registrations","system_blocked_users","system_groups","system_rules","system_rate_limits","system_group_rate_limits","system_group_settings","system_mutes","system_usage_stats","system_learning_profiles","system_warnings","system_group_command_settings","system_command_settings","role_permission_templates","system_custom_commands","system_group_bans","system_broadcast_jobs","system_broadcast_recipients","system_profile_settings","system_backup_logs","system_audit_logs","system_error_logs","system_alerts","system_welcome_events","system_group_instructions","system_group_instruction_archive","system_group_usage_stats","system_group_alerts","system_group_instruction_events","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries"];
+    "audit_logs","alerts","usage_stats","error_logs","backup_logs","mutes","welcome_events","daki_state","system_daki_state","bot_profile_settings","bot_instructions","group_command_settings","system_config","system_instructions","system_bans","system_users","system_bot_registrations","system_blocked_users","system_groups","system_rules","system_rate_limits","system_group_rate_limits","system_group_settings","system_mutes","system_usage_stats","system_learning_profiles","system_warnings","system_group_command_settings","system_command_settings","role_permission_templates","system_custom_commands","system_group_bans","system_broadcast_jobs","system_broadcast_recipients","system_profile_settings","system_backup_logs","system_audit_logs","system_error_logs","system_alerts","system_welcome_events","system_group_instructions","system_group_instruction_archive","system_group_usage_stats","system_group_alerts","system_group_instruction_events","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries","system_bot_group_challenge_attempts","system_bot_group_challenge_meta"];
   const scopedAllowed = filterBackupTablesForScope(allowed, "bot" );
   let count = 0;
   for (const table of scopedAllowed) {
