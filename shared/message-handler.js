@@ -19,6 +19,11 @@ async function storeTelegramAttachment(env, msg, scope, tg) {
   if (!attachment) return null;
   const token = String(env?.TELEGRAM_BOT_TOKEN || "");
   if (!token) throw new Error("Telegram bot token is unavailable for attachment retrieval");
+  // Telegram includes file_size in most message attachment objects. Reject
+  // oversized files before spending an extra getFile subrequest.
+  if (Number(attachment.file?.file_size || 0) > 5 * 1024 * 1024) {
+    throw new Error("Attachment exceeds DAKI's 5 MiB storage limit");
+  }
   const info = await tg(env, "getFile", { file_id: attachment.file.file_id });
   if (!info?.file_path) throw new Error("Telegram did not return an attachment path");
   if (Number(info.file_size || 0) > 5 * 1024 * 1024) throw new Error("Attachment exceeds DAKI's 5 MiB storage limit");
@@ -452,9 +457,18 @@ if (business) {
     // throughout AI generation. Business behavior above remains unchanged.
     let botTypingTimer = null;
     if (!business) {
-      const sendTyping = () => tg(env, "sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+      let typingInFlight = false;
+      const sendTyping = async () => {
+        if (typingInFlight) return;
+        typingInFlight = true;
+        try { await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" }); }
+        catch (_) { /* Typing indicators are best-effort and must not affect AI replies. */ }
+        finally { typingInFlight = false; }
+      };
       await sendTyping();
-      botTypingTimer = setInterval(sendTyping, 4000);
+      // Telegram typing status is cosmetic. Renew less aggressively to reduce
+      // external subrequests during long AI generations.
+      botTypingTimer = setInterval(sendTyping, 8000);
     }
     let parsed;
     try {
