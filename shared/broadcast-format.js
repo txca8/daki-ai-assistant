@@ -3,7 +3,8 @@ import { safeString } from "./runtime-utils.js";
 /**
  * Extract optional Telegram URL buttons from a broadcast body.
  * Format after a standalone ---BUTTONS--- or ---الأزرار--- line:
- *   Button label | https://example.com
+ *   Button label: https://example.com
+ * Legacy pipe-separated definitions remain accepted for existing drafts.
  */
 export function parseBroadcastButtons(raw) {
   const textValue=String(raw||"");
@@ -15,11 +16,13 @@ export function parseBroadcastButtons(raw) {
   if(definitions.length>8) throw new Error("الحد الأقصى 8 أزرار في الإعلان.");
   const buttons=[];
   for(const line of definitions) {
-    const parts=line.split(/\s*[|｜]\s*/,2);
-    if(parts.length!==2) throw new Error(`صيغة الزر غير صحيحة: ${line}`);
-    const label=safeString(parts[0],48).trim();
+    const legacy=line.split(/\s*[|｜]\s*/,2);
+    const friendly=line.match(/^(.+?)\s*(?:=>|：|:\s*)\s*(https:\/\/\S+)$/i);
+    const label=safeString(friendly?.[1] || legacy[0],48).trim();
+    const rawUrl=friendly?.[2] || legacy[1];
+    if(!rawUrl) throw new Error(`اكتب اسم الزر ثم الرابط في السطر نفسه: ${line}`);
     let url;
-    try { url=new URL(parts[1].trim()); } catch(_) { throw new Error(`رابط الزر غير صالح: ${parts[1]}`); }
+    try { url=new URL(rawUrl.trim()); } catch(_) { throw new Error(`رابط الزر غير صالح: ${rawUrl}`); }
     if(!label || url.protocol!=="https:" || !url.hostname) throw new Error("يجب أن يكون نص الزر موجوداً والرابط يبدأ بـ https://.");
     buttons.push({text:label,url:url.toString()});
   }
