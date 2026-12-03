@@ -133,6 +133,14 @@ export const ADDITIONAL_SCHEMA = [
     is_blocked INTEGER NOT NULL DEFAULT 1, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY(system_scope,user_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS system_ai_provider_circuit (
+    system_scope TEXT NOT NULL CHECK(system_scope IN ('business','bot')),
+    provider TEXT NOT NULL,
+    retry_at INTEGER NOT NULL,
+    category TEXT NOT NULL,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(system_scope,provider)
+  )`,
   `CREATE TABLE IF NOT EXISTS system_broadcast_jobs (
     id TEXT PRIMARY KEY, system_scope TEXT NOT NULL CHECK(system_scope IN ('business','bot')),
     message_text TEXT NOT NULL, created_by TEXT NOT NULL,
