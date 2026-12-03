@@ -53,9 +53,9 @@ test("backup scope cannot be restored into another system", () => {
 });
 
 test("Business backups exclude Bot-only tables without system_scope", () => {
-  const tables = ["system_group_instructions", "system_group_usage_stats", "system_bot_registrations", "system_bot_group_activity_daily", "system_bot_group_challenges", "system_bot_group_challenge_entries", "system_group_instruction_archive", "system_groups"] ;
+  const tables = ["system_group_instructions", "system_group_usage_stats", "system_bot_registrations", "system_bot_group_activity_daily", "system_bot_group_challenges", "system_bot_group_challenge_entries", "system_bot_group_challenge_meta", "system_group_instruction_archive", "system_groups"] ;
   const business = filterBackupTablesForScope(tables, "business");
-  for (const table of tables.slice(0, 7)) assert.equal(business.includes(table), false, table);
+  for (const table of tables.slice(0, 8)) assert.equal(business.includes(table), false, table);
   assert.equal(business.includes("system_groups"), true);
 });
 
