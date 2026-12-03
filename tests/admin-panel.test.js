@@ -23,7 +23,7 @@ test("emergency and AI switches affect Bot only, not Business",()=>{
 });
 
 test("group activity and challenge tables are included in backup scope handling",()=>{
-  for(const table of ["system_group_alerts","system_group_instruction_events","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries"]) {
+  for(const table of ["system_group_alerts","system_group_instruction_events","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries","system_bot_group_challenge_attempts"]) {
     assert.ok(bot.includes(table),`backup list missing ${table}`);
   }
   assert.match(backup,/system_group_alerts/);
@@ -48,4 +48,28 @@ test("legacy admin statistics use the unified text frame and panel navigation",(
   assert.match(bot,/text:panelText\("إحصائيات المستخدمين"/);
   assert.match(bot,/text:panelText\("إحصائيات المجموعات"/);
   assert.doesNotMatch(bot,/callback_data:"adm:home"/);
+});
+
+
+test("group activity panel keeps the compact 7-day and 30-day summary",()=>{
+  assert.match(bot,/آخر 7 أيام[\s\S]*آخر 30 يوماً[\s\S]*البيانات متاحة منذ تفعيل نظام التتبع/);
+  assert.doesNotMatch(bot,/إحصاءات الرسائل والأعضاء النشطين من البيانات التي بدأ البوت بجمعها/);
+});
+
+test("admin inputs use guided steps instead of requiring pipe-delimited fields",()=>{
+  assert.match(bot,/custom_command_description/);
+  assert.match(bot,/custom_command_response/);
+  assert.match(bot,/custom_command_rank/);
+  assert.match(bot,/banuser_reason/);
+  assert.match(bot,/group_alert_hours/);
+  assert.match(bot,/group_challenge_title/);
+  assert.doesNotMatch(bot,/match\(\/\^\(\d\{1,3\}\)\s\*\[\|｜\]/);
+  assert.doesNotMatch(bot,/match\(\/\^\(\[\^\|｜\]/);
+});
+
+test("challenge answers support retries and award one point for the first correct answer",()=>{
+  assert.match(handler,/system_bot_group_challenge_attempts/);
+  assert.match(handler,/is_correct=1 LIMIT 1/);
+  assert.match(handler,/يمكنك المحاولة مجدداً حتى انتهاء التحدي/);
+  assert.match(bot,/SUM\(a\.points\)/);
 });
