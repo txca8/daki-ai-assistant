@@ -412,9 +412,23 @@ export default {
 
     if (secretDifference !== 0) return json({ ok: false, error: "Invalid Telegram webhook secret" }, 403);
 
+    const trace = env?.DAKI_CPU_DIAGNOSTICS === "1"
+      ? { enabled: true, stages: {}, startedAt: performance.now() }
+      : null;
+
+    let rawUpdate;
+    const bodyReadStarted = trace ? performance.now() : 0;
+    try {
+      rawUpdate = await request.text();
+    } catch (_) {
+      return new Response("Invalid JSON", { status: 400 });
+    }
+    if (trace) trace.stages.webhook_body_read_wall_ms = Number((performance.now() - bodyReadStarted).toFixed(2));
+
     let update;
     try {
-      update = await request.clone().json();
+      // Parse once, then pass this object to the selected module.
+      update = JSON.parse(rawUpdate);
     } catch (_) {
       return new Response("Invalid JSON", { status: 400 });
     }
@@ -428,12 +442,22 @@ export default {
     const isBusinessCallback = Boolean(update.callback_query?.message?.business_connection_id)
       || callbackData.startsWith("business:user:");
     const isBusinessUpdate = Boolean(update.business_message || update.edited_business_message || isBusinessCallback);
-    const isBotUpdate = Boolean(update.message || update.edited_message || update.callback_query || update.inline_query || update.channel_post || update.edited_channel_post || update.chat_member);
+    const isBotUpdate = Boolean(update.message || update.edited_message || update.callback_query || update.inline_query || update.channel_post || update.edited_channel_post || update.chat_member || update.my_chat_member);
 
-    if (isBusinessUpdate) return BusinessWorker.fetch(request, env, ctx);
-    if (isBotUpdate) return BotWorker.fetch(request, env, ctx);
+    let response;
+    if (isBusinessUpdate) {
+      response = await BusinessWorker.fetch(request, env, ctx, update, trace);
+    } else if (isBotUpdate) {
+      response = await BotWorker.fetch(request, env, ctx, update, trace);
+    } else {
+      // Ignore unsupported update types without invoking either system's business logic.
+      response = new Response("OK", { status: 200 });
+    }
 
-    // Ignore unsupported update types without invoking either system's business logic.
-    return new Response("OK", { status: 200 });
+    if (trace) {
+      trace.stages.webhook_total_wall_ms = Number((performance.now() - trace.startedAt).toFixed(2));
+      console.log("DAKI_CPU_TRACE", JSON.stringify(trace.stages));
+    }
+    return response;
   }
 };
