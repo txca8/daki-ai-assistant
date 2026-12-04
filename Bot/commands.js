@@ -90,31 +90,23 @@ export async function ensureTelegramCommands(env, { VERSION, tg, safeString }) {
   const db = env?.DB;
   if (!db) throw new Error("D1 binding DB is missing");
 
-  const stateKey = `telegram_commands_${VERSION}_scopes_v5_cleanup`;
+  const stateKey = `telegram_commands_${VERSION}_scopes_v6_start_private_only`;
   await runTelegramCommandRegistrationOnce(db, stateKey, async () => {
     const languages = ["ar", "en", "de", "zh"];
     const scopes = [
-      { type: "default" },
-      { type: "all_private_chats" },
-      { type: "all_group_chats" }
-    ];
-    const buildCommands = language => [
-      { command: "start", description: language === "ar" ? "بدء المحادثة" : language === "de" ? "Gespräch starten" : language === "zh" ? "开始对话" : "Start the conversation" },
-      { command: "bot", description: language === "ar" ? "استئناف المساعد" : language === "de" ? "Assistent fortsetzen" : language === "zh" ? "恢复助手" : "Resume the assistant" }
+      { type: "default", commands: [] },
+      { type: "all_private_chats", commands: [{ command: "start", description: "بدء المحادثة" }] },
+      { type: "all_group_chats", commands: [] }
     ];
 
     for (const scope of scopes) {
       for (const language of languages) {
-        const commands = buildCommands(language);
-        if (commands.length > 100) throw new Error("Telegram command limit exceeded");
-        for (const item of commands) {
-          if (!/^[a-z0-9_]{1,32}$/.test(item.command) || !item.description || item.description.length > 256) {
-            throw new Error(`Invalid Telegram command definition: ${item.command}`);
-          }
-        }
-        // setMyCommands replaces the command list for this exact scope/language.
-        // A separate empty-list call before it is redundant and doubles API work.
-        const payload = { commands, scope };
+        const commands = scope.commands.map(item => ({
+          command: item.command,
+          description: language === "ar" ? item.description :
+            item.command === "start" ? (language === "de" ? "Gespräch starten" : language === "zh" ? "开始对话" : "Start the conversation") : item.description
+        }));
+        const payload = { commands, scope: { type: scope.type } };
         if (language !== "ar") payload.language_code = language;
         await tg(env, "setMyCommands", payload);
       }
