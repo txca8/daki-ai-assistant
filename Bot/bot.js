@@ -973,16 +973,18 @@ async function processPanelPending(env,msg) {
         return true;
       }
       await setPanelPending(env,userId,{...pending,type:"group_challenge_hours_private",correct_answer:correctAnswer});
-      await sendMessage(env,msg.chat.id,"كم ساعة يستمر التحدي؟ أرسل رقماً من 1 إلى 24 أو من ١ إلى ٢٤.");
+      await sendMessage(env,msg.chat.id,"حسناً أرسل عدد ساعات التحدي، يرجى العلم بأن أقصى مدة هي 24 ساعة.");
       return true;
     }
     const rawHours=String(msg.text || "").trim()
       .replace(/[٠-٩]/g,digit=>String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)))
       .replace(/[۰-۹]/g,digit=>String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)));
-    const hoursText=rawHours.match(/^\\d{1,2}$/)?.[0];
+    // Validate the complete input after normalizing Arabic-Indic and Persian digits.
+    // Use [0-9] rather than \\d to avoid a double-escaped digit matcher.
+    const hoursText=/^[0-9]{1,2}$/.test(rawHours) ? rawHours : "";
     const hours=hoursText ? Number(hoursText) : NaN;
     if(!Number.isInteger(hours)||hours<1||hours>24) {
-      await sendMessage(env,msg.chat.id,"مدة التحدي من ساعة إلى 24 ساعة. أرسل رقماً من 1 إلى 24 أو من ١ إلى ٢٤.");
+      await sendMessage(env,msg.chat.id,"حسناً أرسل عدد ساعات التحدي، يرجى العلم بأن أقصى مدة هي 24 ساعة.");
       return true;
     }
     const endsAt=new Date(Date.now()+hours*3600000).toISOString();
@@ -996,7 +998,7 @@ async function processPanelPending(env,msg) {
     if(pending.panel_message_id) await editBotPanel(env,pending.chat_id,pending.panel_message_id,
       panelText("تم إنشاء التحدي","بدأت المشاركة",`العنوان: ${pending.title}`, [`المدة: ${hours} ساعة`,pending.correct_answer?"تحدٍ بإجابة صحيحة ونقاط.":"تحدٍ مفتوح للمشاركة.","يمكن للأعضاء إرسال إجاباتهم مباشرة في المجموعة."]),
       {inline_keyboard:[[{text:"عرض التحدي",callback_data:`group:challenge:${pending.chat_id}`}]]}).catch(()=>{});
-    await sendMessage(env,pending.chat_id,`تحدٍ جديد: ${pending.title}\\n${pending.question}\\nأرسل إجابتك مباشرة في المجموعة.`);
+    await sendMessage(env,pending.chat_id,`بدأ التحدي: ${pending.title}\\n\\n${pending.question}\\n\\nأرسل إجابتك مباشرة في المجموعة للمشاركة.`);
     await sendMessage(env,msg.chat.id,"تم إنشاء التحدي ونشره في المجموعة. يمكن للأعضاء إرسال إجاباتهم مباشرة دون أي بادئة.");
     return true;
   }
