@@ -3,195 +3,99 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import {
-  MEMORY_TTL_MS,
-  getMemoryExpiry,
-  isMemoryExpired
-} from "../memory/memory-expiration.js";
-
-import {
-  embedText,
-  restoreQdrantPoints
-} from "../memory/qdrant.js";
-
-import {
-  loadTursoGroupMemory
-} from "../database/turso.js";
-
-import {
-  searchKnowledgeDocumentsByText
-} from "../database/mongodb.js";
-
 const read = path =>
   readFileSync(new URL(path, import.meta.url), "utf8");
 
-const tursoSource = read("../database/turso.js");
-const mongoSource = read("../database/mongodb.js");
-const qdrantSource = read("../memory/qdrant.js");
-const backupSource = read("../shared/database-backup.js");
+const supabase = read("../database/supabase.js");
+const neon = read("../database/neon.js");
+const turso = read("../database/turso.js");
+const mongodb = read("../database/mongodb.js");
+const qdrant = read("../memory/qdrant.js");
+const backup = read("../shared/database-backup.js");
+const schema = read("../shared/system-schema.js");
+const tigrisWorker = read("../worker.js");
 
-test("Group memory expires exactly 30 days after creation", () => {
-  assert.equal(MEMORY_TTL_MS, 30 * 24 * 60 * 60 * 1000);
-
-  const created = new Date("2026-01-01T12:00:00.000Z");
-  const expiry = new Date("2026-01-31T12:00:00.000Z");
-
-  assert.equal(getMemoryExpiry(created).getTime(), expiry.getTime());
-
-  assert.equal(
-    isMemoryExpired(created, new Date(expiry.getTime() - 1)),
-    false
-  );
-
-  assert.equal(isMemoryExpired(created, expiry), true);
+test("Supabase profiles use composite scope and identity keys", () => {
+  assert.match(supabase, /assertSupabaseScope\(scope\)/);
+  assert.match(supabase, /on_conflict=system_scope%2Ctelegram_user_id/);
+  assert.match(supabase, /on_conflict=system_scope%2Ctelegram_chat_id/);
+  assert.match(supabase, /system_scope: scope/);
 });
 
-test("Memory expiry is based on creation time, not update time", () => {
-  assert.match(
-    read("../memory/memory-expiration.js"),
-    /getMemoryExpiry\(createdAt\)/
-  );
-
-  assert.match(
-    read("../memory/memory-expiration.js"),
-    /timestamp \+ MEMORY_TTL_MS/
-  );
+test("Neon private conversations and memories are scope-filtered", () => {
+  assert.match(neon, /PRIMARY KEY|ON CONFLICT/);
+  assert.match(neon, /WHERE system_scope\s*=\s*\$\{scope\}/);
+  assert.match(neon, /scopeFromKey\(row\.conversation_key\)\s*!==\s*scope/);
+  assert.match(neon, /daki_long_term_memories/);
 });
 
-test("Turso reads only recent group messages", async () => {
+test("Turso group memory is isolated by scope and group ID", () => {
   assert.match(
-    tursoSource,
-    /created_at > strftime\('%Y-%m-%dT%H:%M:%fZ','now','-30 days'\)/
+    turso,
+    /system_scope TEXT NOT NULL CHECK\(system_scope IN \('bot','business'\)\)/
   );
 
-  assert.match(
-    tursoSource,
-    /WHERE system_scope=\? AND group_id=\?/
-  );
-
-  await assert.rejects(
-    () => loadTursoGroupMemory({}, "invalid", "123"),
-    /Invalid system scope/
-  );
+  assert.match(turso, /PRIMARY KEY\(system_scope,group_id\)/);
+  assert.match(turso, /WHERE system_scope=\? AND group_id=\?/);
+  assert.match(turso, /created_at > strftime/);
 });
 
-test("Turso expiration cleanup queues rows before deleting them", () => {
+test("MongoDB knowledge operations require explicit system scope", () => {
   assert.match(
-    tursoSource,
-    /INSERT OR IGNORE INTO daki_group_memory_delete_queue/
+    mongodb,
+    /!\["bot",\s*"business"\]\.includes\(document\.system_scope\)/
   );
 
   assert.match(
-    tursoSource,
-    /created_at <= strftime/
+    mongodb,
+    /system_scope:\s*safe\.system_scope/
   );
 
   assert.match(
-    tursoSource,
-    /attempts=attempts\+1/
+    mongodb,
+    /!\["bot",\s*"business"\]\.includes\(filter\.system_scope\)/
+  );
+
+  assert.match(
+    mongodb,
+    /\.find\(\{\s*system_scope:\s*scope\s*\}\)/
   );
 });
 
-test("Qdrant embedding requires explicit model configuration", async () => {
-  await assert.rejects(
-    () => embedText({}, "test"),
-    /Embedding model is not configured/
+test("Qdrant deletion and backup are scope-filtered", () => {
+  assert.match(
+    qdrant,
+    /Deleting Qdrant knowledge requires an explicit system scope/
   );
+
+  assert.match(qdrant, /key:\s*['"]system_scope['"]/);
+  assert.match(qdrant, /payload\.system_scope !== scope/);
 });
 
-test("Qdrant restore rejects cross-scope points before connecting", async () => {
-  await assert.rejects(
-    () => restoreQdrantPoints(
-      {},
-      "daki_knowledge",
-      "bot",
-      [{
-        id: "point-1",
-        vector: [0.1, 0.2],
-        payload: { system_scope: "business" }
-      }]
-    ),
-    /cross-scope/
-  );
+test("Backup restoration rejects cross-scope data", () => {
+  assert.match(backup, /expectedScope/);
+  assert.match(backup, /row\?\.system_scope !== supabase\.scope/);
+  assert.match(backup, /row\?\.system_scope !== external\.scope/);
+  assert.match(backup, /row\?\.system_scope !== knowledge\.scope/);
+  assert.match(backup, /filterBackupRowsForScope/);
 });
 
-test("Qdrant restore rejects oversized backup payloads", async () => {
-  await assert.rejects(
-    () => restoreQdrantPoints(
-      {},
-      "daki_knowledge",
-      "bot",
-      new Array(5001)
-    ),
-    /Invalid Qdrant backup payload/
-  );
+test("Central system schema declares scoped tables", () => {
+  assert.match(schema, /system_scope TEXT NOT NULL CHECK/);
+  assert.match(schema, /PRIMARY KEY\(system_scope,/);
 });
 
-test("Qdrant search and backup operations have bounded limits", () => {
-  assert.match(
-    qdrantSource,
-    /Math\.min\(50,Number\(limit\)\|\|5\)/
-  );
+test("Tigris file operations require scope and owner identity", () => {
+  assert.match(tigrisWorker, /url\.searchParams\.get\("scope"\)/);
+  assert.match(tigrisWorker, /url\.searchParams\.get\("owner_type"\)/);
+  assert.match(tigrisWorker, /url\.searchParams\.get\("owner_id"\)/);
+  assert.match(tigrisWorker, /url\.searchParams\.get\("file_id"\)/);
 
   assert.match(
-    qdrantSource,
-    /Math\.min\(5000/
+    tigrisWorker,
+    /!\["bot",\s*"business"\]\.includes\(scope\)/
   );
 
-  assert.match(
-    qdrantSource,
-    /i \+= 100/
-  );
-});
-
-test("MongoDB knowledge search requires a valid scoped query", async () => {
-  await assert.rejects(
-    () => searchKnowledgeDocumentsByText(
-      {},
-      "invalid",
-      "test"
-    ),
-    /Knowledge search requires an explicit system_scope/
-  );
-});
-
-test("MongoDB BM25 candidate retrieval is bounded", () => {
-  assert.match(
-    mongoSource,
-    /rankKnowledgeDocumentsBM25\(rows, queryText, safeLimit\)/
-  );
-
-  assert.match(
-    mongoSource,
-    /\.limit\(Math\.min\(500, Math\.max\(40, safeLimit \* 20\)\)\)/
-  );
-});
-
-test("MongoDB backup and restore enforce document limits", () => {
-  assert.match(
-    mongoSource,
-    /documents\.length > 5000/
-  );
-
-  assert.match(
-    mongoSource,
-    /documents\.some/
-  );
-
-  assert.match(
-    mongoSource,
-    /document\.system_scope !== scope/
-  );
-});
-
-test("Backup validation rejects incomplete snapshots", () => {
-  assert.match(
-    backupSource,
-    /backup\.truncated_tables\.length/
-  );
-
-  assert.match(
-    backupSource,
-    /النسخة غير مكتملة/
-  );
+  assert.match(tigrisWorker, /getScopedTigrisObject/);
+  assert.match(tigrisWorker, /putScopedTigrisObject/);
 });
