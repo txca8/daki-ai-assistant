@@ -427,10 +427,8 @@ function welcomeText(from) {
     || (from?.username ? `@${from.username}` : "صديقي");
   return `مرحباً ${name}،\nكيف أستطيع مساعدتك؟ يمكنك إرسال رسالة واحدة تفصيلية بعد كل رد.`;
 }
-function channelKeyboard(includeBot = false) {
-  const row = [{ text: "Daki Schule", url: CHANNEL_URL }];
-  if (includeBot) row.push({ text: "/bot", callback_data: "user:bot" });
-  return { inline_keyboard: [row] };
+function channelKeyboard() {
+  return { inline_keyboard: [[{ text: "Daki Schule", url: CHANNEL_URL }]] };
 }
 function localizedBotWelcome(from, configuredText = "") {
   const language = String(from?.language_code || "ar").toLowerCase().split("-")[0];
@@ -960,6 +958,45 @@ async function processPanelPending(env,msg) {
   if(pending.type === "group_instruction" && msg.chat.type === "private") return false;
   if(pending.type === "group_instruction" && (msg.new_chat_members?.length || msg.left_chat_member || !msg.text)) return false;
 
+  if (msg.chat.type === "private" && ["group_challenge_answer_private","group_challenge_hours_private"].includes(pending.type)) {
+    if (!msg.text || String(msg.text).trim().startsWith("/")) return true;
+    if (!(await groupAdmin(env,pending.chat_id,userId))) {
+      await clearPanelPending(env,userId);
+      await sendMessage(env,msg.chat.id,"لم تعد تملك صلاحية إدارة هذه المجموعة؛ أُلغيت عملية إنشاء التحدي.");
+      return true;
+    }
+    if (pending.type === "group_challenge_answer_private") {
+      const raw=String(msg.text).trim();
+      const correctAnswer=/^(?:تخطي|تجاوز|skip)$/i.test(raw)?"":raw;
+      if(correctAnswer.length>300) {
+        await sendMessage(env,msg.chat.id,"الإجابة الصحيحة لا تتجاوز 300 حرف. أرسلها مجدداً، أو أرسل «تخطي» لتحدٍ مفتوح.");
+        return true;
+      }
+      await setPanelPending(env,userId,{...pending,type:"group_challenge_hours_private",correct_answer:correctAnswer});
+      await sendMessage(env,msg.chat.id,"كم ساعة يستمر التحدي؟ أرسل رقماً من 1 إلى 168.");
+      return true;
+    }
+    const hours=Number(String(msg.text).trim().match(/^\\d{1,3}$/)?.[0]);
+    if(!Number.isInteger(hours)||hours<1||hours>168) {
+      await sendMessage(env,msg.chat.id,"مدة التحدي من ساعة إلى 168 ساعة. أرسل رقماً صحيحاً.");
+      return true;
+    }
+    const endsAt=new Date(Date.now()+hours*3600000).toISOString();
+    await env.DB.prepare("UPDATE system_bot_group_challenges SET status='closed' WHERE chat_id=? AND status='active'").bind(String(pending.chat_id)).run();
+    const created=await env.DB.prepare("INSERT INTO system_bot_group_challenges(chat_id,title,description,ends_at,created_by) VALUES(?,?,?,?,?) RETURNING id")
+      .bind(String(pending.chat_id),pending.title,pending.question,endsAt,userId).first();
+    const challengeId=Number(created?.id||0);
+    if(challengeId) await env.DB.prepare("INSERT OR REPLACE INTO system_bot_group_challenge_meta(challenge_id,chat_id,correct_answer) VALUES(?,?,?)")
+      .bind(challengeId,String(pending.chat_id),pending.correct_answer||"").run();
+    await clearPanelPending(env,userId);
+    if(pending.panel_message_id) await editBotPanel(env,pending.chat_id,pending.panel_message_id,
+      panelText("تم إنشاء التحدي","بدأت المشاركة",`العنوان: ${pending.title}`, [`المدة: ${hours} ساعة`,pending.correct_answer?"تحدٍ بإجابة صحيحة ونقاط.":"تحدٍ مفتوح للمشاركة.","يمكن للأعضاء إرسال إجاباتهم مباشرة في المجموعة."]),
+      {inline_keyboard:[[{text:"عرض التحدي",callback_data:`group:challenge:${pending.chat_id}`}]]}).catch(()=>{});
+    await sendMessage(env,pending.chat_id,`تحدٍ جديد: ${pending.title}\\n${pending.question}\\nأرسل إجابتك مباشرة في المجموعة.`);
+    await sendMessage(env,msg.chat.id,"تم إنشاء التحدي ونشره في المجموعة. يمكن للأعضاء إرسال إجاباتهم مباشرة دون أي بادئة.");
+    return true;
+  }
+
   if(msg.chat.type!=="private") {
     if(!["group_instruction","group_alert","group_alert_hours","group_alert_content","group_challenge","group_challenge_title","group_challenge_question","group_challenge_answer","group_challenge_hours"].includes(pending.type) || String(pending.chat_id)!==String(msg.chat.id)) return false;
     const authorized=(pending.type==="group_instruction" || pending.type.startsWith("group_challenge"))
@@ -1022,37 +1059,16 @@ async function processPanelPending(env,msg) {
         await sendMessage(env,msg.chat.id,"أرسل سؤالاً أو وصفاً لا يتجاوز 1500 حرف.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
         return true;
       }
-      await setPanelPending(env,userId,{...pending,type:"group_challenge_answer",question});
-      await sendMessage(env,msg.chat.id,"أرسل الإجابة الصحيحة لاحتساب النقاط، أو أرسل «تخطي» لتحدٍ مفتوح.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
-      return true;
-    }
-    if(pending.type==="group_challenge_answer") {
-      const correctAnswer=/^(?:تخطي|تجاوز|skip)$/i.test(String(msg.text).trim())?"":String(msg.text).trim();
-      if(correctAnswer.length>300) {
-        await sendMessage(env,msg.chat.id,"الإجابة الصحيحة لا تتجاوز 300 حرف.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
-        return true;
+      await setPanelPending(env,userId,{...pending,type:"group_challenge_answer_private",question});
+      try {
+        await sendMessage(env,userId,"أرسل الإجابة الصحيحة للتحدي بشكل خاص. لن تظهر في المجموعة. أو أرسل «تخطي» لجعل التحدي مفتوحاً.");
+        await sendMessage(env,msg.chat.id,"أرسلت إليك رسالة خاصة لإدخال الإجابة الصحيحة؛ لن تظهر الإجابة في المجموعة.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
+      } catch (_) {
+        await sendMessage(env,msg.chat.id,"لم أستطع مراسلتك على الخاص. افتح محادثة Daki Bot واضغط Start، ثم أعد إنشاء التحدي.");
+        await clearPanelPending(env,userId);
       }
-      await setPanelPending(env,userId,{...pending,type:"group_challenge_hours",correct_answer:correctAnswer});
-      await sendMessage(env,msg.chat.id,"كم ساعة يستمر التحدي؟ أرسل رقماً من 1 إلى 168.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
       return true;
     }
-    if(pending.type==="group_challenge_hours") {
-      const hours=Number(String(msg.text).trim().match(/\d{1,3}/)?.[0]);
-      if(!Number.isInteger(hours)||hours<1||hours>168) {
-        await sendMessage(env,msg.chat.id,"مدة التحدي من ساعة إلى 168 ساعة.",{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
-        return true;
-      }
-      const endsAt=new Date(Date.now()+hours*3600000).toISOString();
-      await env.DB.prepare("UPDATE system_bot_group_challenges SET status='closed' WHERE chat_id=? AND status='active'").bind(String(pending.chat_id)).run();
-      const created=await env.DB.prepare("INSERT INTO system_bot_group_challenges(chat_id,title,description,ends_at,created_by) VALUES(?,?,?,?,?) RETURNING id").bind(String(pending.chat_id),pending.title,pending.question,endsAt,userId).first();
-      const challengeId=Number(created?.id||0);
-      if(challengeId) await env.DB.prepare("INSERT OR REPLACE INTO system_bot_group_challenge_meta(challenge_id,chat_id,correct_answer) VALUES(?,?,?)").bind(challengeId,String(pending.chat_id),pending.correct_answer||"").run();
-      await clearPanelPending(env,userId);
-      if(pending.panel_message_id) await editBotPanel(env,pending.chat_id,pending.panel_message_id,panelText("تم إنشاء التحدي","بدأت المشاركة",`العنوان: ${pending.title}`, [`المدة: ${hours} ساعة`,pending.correct_answer?"تحدٍ بإجابة صحيحة ونقاط.":"تحدٍ مفتوح للمشاركة.","للمشاركة أرسل: جواب: ثم إجابتك."]),{inline_keyboard:[[{text:"عرض التحدي",callback_data:`group:challenge:${pending.chat_id}`}]]}).catch(()=>{});
-      await sendMessage(env,msg.chat.id,`بدأ تحدٍ جديد: ${pending.title}\n${pending.question}\nأرسل إجابتك بصيغة «جواب: إجابتك».`,{reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:true}});
-      return true;
-    }
-
     const groupText=safeString(String(msg.text).trim(),3000);
     const previous=await env.DB.prepare("SELECT instruction,created_by FROM system_group_instructions WHERE chat_id=?").bind(String(pending.chat_id)).first();
     if(previous?.instruction) await env.DB.prepare("INSERT INTO system_group_instruction_archive(chat_id,instruction,created_by,deleted_by) VALUES(?,?,?,?)").bind(String(pending.chat_id),previous.instruction,previous.created_by||null,userId).run();
@@ -1707,21 +1723,6 @@ async function handleCallback(env, query) {
     const channel=await getSetting(env,"subscription_channel","");
     if(!channel) { await answerCallback(env,query.id,"لم يتم تعيين القناة بعد."); return; }
     try { const member=await tg(env,"getChatMember",{chat_id:channel,user_id:Number(userId)}); const subscribed=["member","administrator","creator"].includes(member?.status) || (member?.status==="restricted" && member?.is_member===true); if(subscribed) { await answerCallback(env,query.id,"تم التحقق من الاشتراك."); try { await tg(env,"deleteMessage",{chat_id:chatId,message_id:message.message_id}); } catch(_){} const fakeMsg={chat:message.chat,from:query.from}; await getConversation(env,conversationKey(chatId,"",userId,false),chatId,userId,"","private"); const wasWelcomed=await hasWelcomed(env,chatId,userId,""); if(!wasWelcomed) await notifyNewUser(env,query.from); await markWelcomed(env,chatId,userId,""); await sendWelcome(env,fakeMsg,false); } else await answerCallback(env,query.id,"لم يظهر اشتراكك بعد."); } catch(e) { await answerCallback(env,query.id,"تعذر التحقق. تأكد من القناة."); } return;
-  }
-  if (data === "user:bot") {
-    if (!message || !chatId || !query?.from) {
-      await answerCallback(env, query.id, "تعذر تحديد المحادثة.");
-      return;
-    }
-    const callbackMsg = { ...message, business_connection_id: businessConnectionId };
-    const stateKey = handoffStateKey(callbackMsg, actorId, !!businessConnectionId);
-    await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope=? AND state_key=?").bind(businessConnectionId ? "business" : "bot",stateKey).run();
-    await answerCallback(env, query.id, "تمت إعادة تشغيل المساعد.");
-    await sendMessage(env, chatId, "عاد مساعد DAKI إلى العمل. كيف يمكنني مساعدتك؟", {
-      ...(businessConnectionId ? { business_connection_id: businessConnectionId } : {}),
-      reply_markup: channelKeyboard(false)
-    });
-    return;
   }
   if (data === "user:pause" || data === "user:resume") {
     if (!message || !chatId || !message.message_id || !query?.from) {
