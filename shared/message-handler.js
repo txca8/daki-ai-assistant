@@ -1,62 +1,4 @@
 import { getScopedConfigValue } from "../shared/system-settings.js";
-import { incrementUsageCounter, upsertFileMetadata } from "../database/supabase.js";
-import { putScopedTigrisObject, deleteScopedTigrisObject } from "../storage/tigris.js";
-function getTelegramAttachment(msg) {
-  if (msg?.document) return { kind: "document", file: msg.document, name: msg.document.file_name || `document_${msg.message_id}`, type: msg.document.mime_type || "application/octet-stream" };
-  if (Array.isArray(msg?.photo) && msg.photo.length) return { kind: "photo", file: msg.photo[msg.photo.length - 1], name: `photo_${msg.message_id}.jpg`, type: "image/jpeg" };
-  for (const kind of ["video", "animation", "audio", "voice", "video_note", "sticker"]) {
-    if (msg?.[kind]?.file_id) {
-      const item = msg[kind];
-      const fallback = `${kind}_${msg.message_id}${kind === "video" ? ".mp4" : kind === "audio" ? ".mp3" : ""}`;
-      return { kind, file: item, name: item.file_name || fallback, type: item.mime_type || (kind === "video" || kind === "animation" || kind === "video_note" ? "video/mp4" : kind === "photo" || kind === "sticker" ? "image/webp" : "application/octet-stream") };
-    }
-  }
-  return null;
-}
-
-async function storeTelegramAttachment(env, msg, scope, tg) {
-  const attachment = getTelegramAttachment(msg);
-  if (!attachment) return null;
-  const token = String(env?.TELEGRAM_BOT_TOKEN || "");
-  if (!token) throw new Error("Telegram bot token is unavailable for attachment retrieval");
-  // Telegram includes file_size in most message attachment objects. Reject
-  // oversized files before spending an extra getFile subrequest.
-  if (Number(attachment.file?.file_size || 0) > 5 * 1024 * 1024) {
-    throw new Error("Attachment exceeds DAKI's 5 MiB storage limit");
-  }
-  const info = await tg(env, "getFile", { file_id: attachment.file.file_id });
-  if (!info?.file_path) throw new Error("Telegram did not return an attachment path");
-  if (Number(info.file_size || 0) > 5 * 1024 * 1024) throw new Error("Attachment exceeds DAKI's 5 MiB storage limit");
-  const response = await fetch(`https://api.telegram.org/file/bot${token}/${info.file_path}`);
-  if (!response.ok) throw new Error(`Telegram file download failed (${response.status})`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (!bytes.byteLength || bytes.byteLength > 5 * 1024 * 1024) throw new Error("Attachment is empty or exceeds 5 MiB");
-  const ownerType = msg.chat.type === "private" ? "user" : "group";
-  const ownerId = ownerType === "user" ? String(msg.from.id) : String(msg.chat.id);
-  const stableBytes = new TextEncoder().encode(`${scope}:${msg.chat.id}:${msg.message_id}:${attachment.file.file_unique_id || attachment.file.file_id}`);
-  const stableDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", stableBytes)).slice(0, 16);
-  stableDigest[6] = (stableDigest[6] & 0x0f) | 0x50;
-  stableDigest[8] = (stableDigest[8] & 0x3f) | 0x80;
-  const stableHex = [...stableDigest].map(value => value.toString(16).padStart(2, "0")).join("");
-  const fileId = `${stableHex.slice(0,8)}-${stableHex.slice(8,12)}-${stableHex.slice(12,16)}-${stableHex.slice(16,20)}-${stableHex.slice(20)}`;
-  const metadata = {
-    file_id: fileId, owner_type: ownerType, owner_id: ownerId,
-    original_name: String(attachment.name || fileId).slice(0, 180),
-    content_type: String(attachment.type || "application/octet-stream").slice(0, 150),
-    size_bytes: bytes.byteLength, telegram_file_id: String(attachment.file.file_id),
-    telegram_chat_id: String(msg.chat.id), telegram_message_id: String(msg.message_id || "")
-  };
-  await putScopedTigrisObject(env, scope, ownerType, ownerId, fileId, bytes, metadata.content_type, {
-    original_name: metadata.original_name, message_id: metadata.telegram_message_id
-  });
-  try {
-    await upsertFileMetadata(env, scope, metadata);
-  } catch (error) {
-    await deleteScopedTigrisObject(env, scope, ownerType, ownerId, fileId).catch(() => {});
-    throw error;
-  }
-  return { ...metadata, kind: attachment.kind };
-}
 
 // Dedicated message-processing module. Dependencies are injected by its owning system.
 export function createMessageHandler(deps) {
@@ -76,20 +18,10 @@ export function createMessageHandler(deps) {
 
   await upsertUser(env, msg.from, business);
   if (isGroup) await upsertGroup(env, msg.chat, business);
-  let storedAttachment = null;
-  try {
-    storedAttachment = await storeTelegramAttachment(env, msg, activeScope, tg);
-  } catch (error) {
-    await logError(env, "ATTACHMENT_STORAGE", error, `scope=${activeScope},chat=${chatId},message=${msg.message_id}`);
-    await sendMessage(env, chatId, "تعذر حفظ المرفق في مخزن الملفات. لم يتم تجاهل الملف بصمت؛ يرجى إعادة إرساله لاحقاً.", replyOptions(msg, business));
-    return;
-  }
-  if (storedAttachment && messageText) {
-    messageText = `${messageText}\n[تم حفظ مرفق ${storedAttachment.kind} باسم ${storedAttachment.original_name}. لم يتم استخراج محتواه النصي تلقائياً.]`;
-  } else if (storedAttachment && !messageText) {
-    // Store attachment silently; do not expose internal storage details to users.
-    return;
-  }
+  // Attachments are intentionally never downloaded or persisted. Only a text
+  // message or a caption is processed; media-only updates are ignored quietly.
+  const hasAttachment = !!(msg.document || msg.photo?.length || msg.video || msg.animation || msg.audio || msg.voice || msg.video_note || msg.sticker);
+  if (hasAttachment && !messageText) return;
   const groupConfig = isGroup ? await loadSystemGroupConfig(env,activeScope,chatId) : {};
   const effectiveConfig = { ...scopedReplyConfig, ...groupConfig };
   if (!business && typeof processPanelPending === "function" && await processPanelPending(env,msg)) return;
