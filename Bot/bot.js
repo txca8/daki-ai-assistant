@@ -24,6 +24,7 @@ import { parseBroadcastButtons } from "../shared/broadcast-format.js";
 import { ADMIN_PANEL_PNG_BASE64, USER_PANEL_PNG_BASE64, GROUP_PANEL_PNG_BASE64 } from "../shared/panel-art.js";
 import { listWorkerDeployments, rollbackWorkerVersion, getWorkerSchedules, updateWorkerSchedules } from "../shared/cloudflare-management.js";
 import { ensureAdditionalSchemaOnce } from "../shared/system-schema.js";
+import { CHALLENGE_START_JPG_BASE64 } from "../shared/challenge-art.js";
 
 /*
  * DAKI Telegram Business + Group Assistant
@@ -141,6 +142,17 @@ async function tg(env, method, payload) {
   if (!response.ok || !data.ok) {
     throw new Error(`Telegram ${method} failed: ${data.description || response.status}`);
   }
+  return data.result;
+}
+async function sendChallengeCover(env, chatId, caption, imageBase64) {
+  const binary=atob(imageBase64); const bytes=new Uint8Array(binary.length);
+  for(let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
+  const form=new FormData(); form.append("chat_id",String(chatId));
+  form.append("photo",new Blob([bytes],{type:"image/jpeg"}),"daki-challenge-start.jpg");
+  form.append("caption",safeString(caption,1024)); form.append("parse_mode","HTML");
+  const response=await fetch(TELEGRAM_API(env.TELEGRAM_BOT_TOKEN,"sendPhoto"),{method:"POST",body:form});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok||!data.ok) throw new Error(data.description||`Telegram sendPhoto failed: ${response.status}`);
   return data.result;
 }
 async function sendMessage(env, chatId, message, options = {}) {
@@ -1000,17 +1012,16 @@ async function processPanelPending(env,msg) {
       .bind(challengeId,String(pending.chat_id),pending.correct_answer||"").run();
     await clearPanelPending(env,userId);
     if(pending.panel_message_id) await editBotPanel(env,pending.chat_id,pending.panel_message_id,
-      panelText("تم إنشاء التحدي","بدأت المشاركة",`العنوان: ${pending.title}`, [`المدة: ${hours} ساعة`,pending.correct_answer?"تحدٍ بإجابة صحيحة ونقاط.":"تحدٍ مفتوح للمشاركة.","يمكن للأعضاء إرسال إجاباتهم مباشرة في المجموعة."]),
+      panelText("تم إنشاء التحدي","بدأت المشاركة",`العنوان: ${pending.title}`, [`المدة: ${hours} ساعة`,pending.correct_answer?"تحدٍ بإجابة صحيحة ونقاط.":"تحدٍ مفتوح للمشاركة.","يشارك كل عضو بالرد على رسالة التحدي بمحاولة واحدة فقط."]),
       {inline_keyboard:[[{text:"عرض التحدي",callback_data:`group:challenge:${pending.chat_id}`}]]}).catch(()=>{});
     const escapeChallengeHtml = (value) => String(value ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
-    const challengeMessage = await sendMessage(env,pending.chat_id,
-      `<b>🏆 تحدٍ جديد</b>\n<i>بدأ الآن</i>\n\n<b>🎯 اسم التحدي</b>\n${escapeChallengeHtml(pending.title)}\n\n<b>❓ سؤال التحدي</b>\n<blockquote>${escapeChallengeHtml(pending.question)}</blockquote>\n\n<b>⏳ الوقت المتبقي</b>\n<code>${String(hours).padStart(2,"0")}:00</code>\n\n<b>✍️ طريقة المشاركة</b>\nأرسل إجابتك مباشرة في المجموعة دون كتابة «جواب:» أو أي كلمة إضافية.`,
-      {parse_mode:"HTML"});
+    const challengeCaption = `<b>✿︙بدأ التحدي الآن</b>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>${escapeChallengeHtml(pending.title)}</b>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<blockquote>${escapeChallengeHtml(pending.question)}</blockquote>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>مدة التحدي</b>\n✿︙ ${hours} ${hours===1?"ساعة":"ساعات"}\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>طريقة المشاركة</b>\n✿︙ يرجى الرد على رسالة بدء التحدي للمشاركة.`;
+    const challengeMessage = await sendChallengeCover(env,pending.chat_id,challengeCaption,CHALLENGE_START_JPG_BASE64);
     if(challengeId && challengeMessage?.message_id) {
       await env.DB.prepare("UPDATE system_bot_group_challenge_meta SET group_message_id=? WHERE challenge_id=? AND chat_id=?")
         .bind(Number(challengeMessage.message_id),String(pending.chat_id),challengeId).run();
     }
-    await sendMessage(env,msg.chat.id,"تم إنشاء التحدي ونشره في المجموعة. يمكن للأعضاء إرسال إجاباتهم مباشرة دون أي بادئة.");
+    await sendMessage(env,msg.chat.id,"تم إنشاء التحدي ونشره في المجموعة. المشاركة بالرد على رسالة التحدي، ولكل عضو محاولة واحدة.");
     return true;
   }
 
@@ -1295,7 +1306,7 @@ async function processGroupPanelCallback(env,query,data) {
     if(challenge) rows.push([{text:"إنهاء التحدي",callback_data:`group:challengeclose:${chatId}:${challenge.id}`}]);
     rows.push([{text:"رجوع",callback_data:`group:back:${chatId}`}]);
     const desc=challenge?`التحدي الحالي: ${challenge.title}`:latest?`آخر تحدٍ: ${latest.title} (منتهٍ)`:"لا يوجد تحدٍ نشط حالياً.";
-    await edit(panelText("تحدي المجموعة","",desc,latest?[latest.description||"لا يوجد وصف إضافي.",`ينتهي: ${latest.ends_at}`,"المشاركة بإرسال: جواب: ثم إجابتك."]:["أنشئ تحدياً عبر خطوات قصيرة، ويمكن احتساب الإجابات الصحيحة بالنقاط."]),{inline_keyboard:rows}); return true;
+    await edit(panelText("تحدي المجموعة","",desc,latest?[latest.description||"لا يوجد وصف إضافي.",`ينتهي: ${latest.ends_at}`,"المشاركة بالرد على رسالة بدء التحدي، ومحاولة واحدة لكل عضو."]:["أنشئ تحدياً عبر خطوات قصيرة، ويمكن احتساب الإجابات الصحيحة بالنقاط."]),{inline_keyboard:rows}); return true;
   }
   if(action==="challengecreate") {
     await setPanelPending(env,actor,{type:"group_challenge_title",chat_id:chatId,panel_message_id:messageId});
