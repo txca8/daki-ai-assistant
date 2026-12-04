@@ -350,7 +350,9 @@ export async function runAIWithRetry(env, messages, temperature = undefined, max
         ? error
         : new ProviderError(provider.name, "internal", aiSafeString(error?.message || error, 350));
       logProviderFailure(scope, provider.name, failure);
-      failures.push(`${provider.name}: ${failure.category}`);
+      failures.push(scope === "bot"
+        ? `${provider.name}: ${failure.category} (${aiSafeString(failure.message, 180)})`
+        : `${provider.name}: ${failure.category}`);
       updates.push([provider.name, buildProviderPause(provider.name, failure.category, failure.retryAfterMs, Date.now())]);
     }
   }
