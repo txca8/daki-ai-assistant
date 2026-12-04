@@ -156,7 +156,7 @@ async function getConversation(env, key, chatId, userId, connectionId, chatType)
  * Business callers can request 19 previous messages so the current
  * incoming user message makes the complete AI context 20 messages.
  */
-async function loadHistory(env, conversationId, limit = HISTORY_LIMIT) {
+async function loadHistory(env, conversationId, limit = HISTORY_LIMIT, userId = null) {
   const requestedLimit = Math.trunc(Number(limit));
   const safeLimit = Number.isFinite(requestedLimit)
     ? Math.max(1, Math.min(HISTORY_LIMIT, requestedLimit))
@@ -174,7 +174,8 @@ async function loadHistory(env, conversationId, limit = HISTORY_LIMIT) {
         env,
         tursoRef.scope,
         tursoRef.groupId,
-        safeLimit
+        safeLimit,
+        userId
       )
     ).map(row => ({
       role: row.sender === "assistant" ? "assistant" : "user",
