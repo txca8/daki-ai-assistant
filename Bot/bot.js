@@ -1015,7 +1015,7 @@ async function processPanelPending(env,msg) {
       panelText("تم إنشاء التحدي","بدأت المشاركة",`العنوان: ${pending.title}`, [`المدة: ${hours} ساعة`,pending.correct_answer?"تحدٍ بإجابة صحيحة ونقاط.":"تحدٍ مفتوح للمشاركة.","يشارك كل عضو بالرد على رسالة التحدي بمحاولة واحدة فقط."]),
       {inline_keyboard:[[{text:"عرض التحدي",callback_data:`group:challenge:${pending.chat_id}`}]]}).catch(()=>{});
     const escapeChallengeHtml = (value) => String(value ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
-    const challengeCaption = `<b>✿︙بدأ التحدي الآن</b>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>${escapeChallengeHtml(pending.title)}</b>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<blockquote>${escapeChallengeHtml(pending.question)}</blockquote>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>مدة التحدي</b>\n✿︙ ${hours} ${hours===1?"ساعة":"ساعات"}\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>طريقة المشاركة</b>\n✿︙ يرجى الرد على رسالة بدء التحدي للمشاركة.`;
+    const challengeCaption = `<b>✿︙بدأ التحدي الآن</b>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>${escapeChallengeHtml(pending.title)}</b>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<i>❝ ${escapeChallengeHtml(pending.question)} ❞</i>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>مدة التحدي</b>\n✿︙ ${hours} ${hours===1?"ساعة":"ساعات"}\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>طريقة المشاركة</b>\n✿︙ يرجى الرد على رسالة بدء التحدي للمشاركة.`;
     const challengeMessage = await sendChallengeCover(env,pending.chat_id,challengeCaption,CHALLENGE_START_JPG_BASE64);
     if(challengeId && challengeMessage?.message_id) {
       await env.DB.prepare("UPDATE system_bot_group_challenge_meta SET group_message_id=? WHERE challenge_id=? AND chat_id=?")
