@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 const bot=readFileSync(new URL("../Bot/bot.js",import.meta.url),"utf8");
 const handler=readFileSync(new URL("../shared/message-handler.js",import.meta.url),"utf8");
 const backup=readFileSync(new URL("../shared/database-backup.js",import.meta.url),"utf8");
+const commands=readFileSync(new URL("../Bot/commands.js",import.meta.url),"utf8");
+const schema=readFileSync(new URL("../shared/system-schema.js",import.meta.url),"utf8");
 
 test("admin panel exposes real Bot-scoped management actions",()=>{
   for(const action of [
@@ -90,4 +92,27 @@ test("admin back buttons return to their parent section and duplicate labels are
   assert.match(bot,/callback_data: panelBackTarget\(section\)/);
   assert.match(bot,/toLocaleLowerCase\(\)/);
   assert.match(bot,/فحص الاتصالات/);
+});
+
+
+test("retired slash commands are cleared and /start is private-only",()=>{
+  
+  assert.match(commands,/all_private_chats", commands: \[\{ command: "start"/);
+  assert.match(commands,/all_group_chats", commands: \[\]/);
+  assert.match(handler,/command\.name !== "start" \|\| isGroup/);
+  assert.doesNotMatch(handler,/command\?\.name === "bot"/);
+});
+
+test("challenge answer key is collected privately and participants answer with plain text",()=>{
+  
+  assert.match(bot,/group_challenge_answer_private/);
+  assert.match(bot,/أرسل الإجابة الصحيحة للتحدي بشكل خاص/);
+  assert.match(handler,/messageText && !messageText\.startsWith\("\/"\)/);
+  assert.doesNotMatch(handler,/جواب\|answer/);
+});
+
+test("legacy backup log schemas gain system_scope before scoped backup queries",()=>{
+  
+  assert.match(schema,/PRAGMA table_info\(system_backup_logs\)/);
+  assert.match(schema,/ALTER TABLE system_backup_logs ADD COLUMN system_scope/);
 });
