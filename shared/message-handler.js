@@ -56,19 +56,14 @@ export function createMessageHandler(deps) {
   }
 
   // A group challenge accepts one participation answer per member.
-  if (!business && isGroup && /^(?:جواب|answer)\s*[:：]/i.test(messageText)) {
-    const answerText=messageText.replace(/^(?:جواب|answer)\s*[:：]\s*/i,"").trim();
-    if (!answerText) {
-      await sendMessage(env,chatId,"اكتب إجابتك بعد كلمة «جواب:».",replyOptions(msg,business));
-      return;
-    }
+  if (!business && isGroup && messageText && !messageText.startsWith("/")) {
+    const answerText=messageText.trim();
     const challenge=await env.DB.prepare(`SELECT id,title,ends_at FROM system_bot_group_challenges
       WHERE chat_id=? AND status='active' AND datetime(ends_at)>datetime('now')
       ORDER BY id DESC LIMIT 1`).bind(String(chatId)).first();
     if (!challenge) {
-      await sendMessage(env,chatId,"لا يوجد تحدٍ نشط حالياً.",replyOptions(msg,business));
-      return;
-    }
+      // No active challenge: continue normal group message processing.
+    } else {
     const displayName=[msg.from.first_name,msg.from.last_name].filter(Boolean).join(" ")||msg.from.username||"عضو";
     const meta=await env.DB.prepare("SELECT correct_answer FROM system_bot_group_challenge_meta WHERE challenge_id=? AND chat_id=?").bind(challenge.id,String(chatId)).first();
     const expected=String(meta?.correct_answer||"").trim().toLocaleLowerCase("ar").replace(/[\s\p{P}\p{S}]/gu,"");
@@ -103,6 +98,7 @@ export function createMessageHandler(deps) {
       ? `إجابة صحيحة! حصلت على نقطة في تحدي «${safeString(challenge.title,100)}».`
       : "إجابة غير صحيحة. يمكنك المحاولة مجدداً حتى انتهاء التحدي.",replyOptions(msg,business));
     return;
+    }
   }
 
   // Group flood protection is isolated by Bot group and user.
@@ -138,6 +134,10 @@ export function createMessageHandler(deps) {
   }
 
   const command = parseCommand(messageText, BOT_USERNAME);
+  // Legacy slash commands are retired. Only /start in a private Bot chat is
+  // retained to display the welcome message; group slash commands are ignored.
+  if (!business && command && (command.name !== "start" || isGroup)) return;
+
   if (business && actorId === OWNER_ID && !command && scopedReplyConfig.stop_on_manual_reply !== "0") {
     const ownerTools = await env.DB.prepare("SELECT command_name FROM system_custom_commands WHERE system_scope='business' AND category='tools' AND enabled=1").all();
     const isOwnerTool = (ownerTools.results || []).some(rule=>messageText.toLocaleLowerCase().startsWith(String(rule.command_name).toLocaleLowerCase()));
@@ -170,12 +170,6 @@ export function createMessageHandler(deps) {
   if (isGroup && !command && !(await isGroupAllowed(env,chatId,messageText,msg.reply_to_message,business))) return;
   if (actorId !== OWNER_ID && await isSystemBanned(env,activeScope,actorId)) return;
   const stateKey = handoffStateKey(msg, actorId, business);
-  if (command?.name === "bot") {
-    await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope=? AND (state_key=? OR state_key=?)")
-      .bind(activeScope,stateKey, assistantPauseStateKey(msg, actorId, business)).run();
-    await sendMessage(env, chatId, "عاد مساعد DAKI إلى العمل. كيف يمكنني مساعدتك؟", replyOptions(msg, business));
-    return;
-  }
   const userPauseKey = assistantPauseStateKey(msg, actorId, business);
   const userPause = await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope=? AND state_key=?").bind(activeScope,userPauseKey).first();
   if (userPause && !ADMIN_COMMANDS.some(item => item.name === command?.name)) return;
@@ -227,11 +221,10 @@ export function createMessageHandler(deps) {
     }
   }
 
-  if (command?.name === "start" && !isGroup) {
-    const wasWelcomed = await hasWelcomed(env, chatId, actorId, connectionId);
-    if (!business && !wasWelcomed && typeof notifyNewUser === "function") await notifyNewUser(env, msg.from);
-    await markWelcomed(env, chatId, actorId, connectionId);
-    await sendWelcome(env, msg, business);
+  if (command?.name === "start" && !isGroup && !business) {
+    // /start is only a welcome-screen trigger; it does not run admin,
+    // registration, notification, or assistant-control actions.
+    await sendWelcome(env, msg, false);
     return;
   }
   if (business && command?.name === "start") return;
@@ -273,7 +266,7 @@ if (business) {
       ON CONFLICT(system_scope,state_key) DO UPDATE SET state_value=excluded.state_value,updated_at=CURRENT_TIMESTAMP`)
       .bind(activeScope,stateKey, String(until)).run();
     await sendMessage(env, chatId,
-      "لقد تواصلت بالفعل مع السيدة Daki، وستستجيب لك قريباً.\n\nإذا أردت عودة المساعد قبل ذلك، اضغط على زر /bot أو أرسل الأمر /bot، ثم أرسل رسالة جديدة لاستئناف المحادثة. لن أرد على الرسائل التي ترسلها أثناء فترة التوقف.",
+      "لقد تواصلت بالفعل مع السيدة Daki، وستستجيب لك قريباً.\n\nسأعود تلقائياً بعد انتهاء فترة التوقف. لن أرد على الرسائل التي ترسلها أثناء فترة التوقف.",
       { ...replyOptions(msg, business), reply_markup: channelKeyboard(true) });
     return;
   }
