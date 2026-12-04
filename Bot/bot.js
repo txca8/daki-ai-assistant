@@ -1,6 +1,6 @@
 import { DAKI_VERSION } from "../shared/version.js";
 import { deleteNeonUserConversations, deleteNeonUserLongTermMemories, listNeonLongTermMemories } from "../database/neon.js";
-import { findUserProfileByUsername, countUserProfiles, countGroupProfiles, getTopUsageEntities, deleteLearningProfile, getUserSettings, saveUserSettings, getLearningProfile, supabaseRequest } from "../database/supabase.js";
+import { findUserProfileByUsername, countUserProfiles, countGroupProfiles, getTopUsageEntities, deleteLearningProfile, getUserSettings, saveUserSettings, getLearningProfile, supabaseRequest, incrementUsageCounter } from "../database/supabase.js";
 import { safeString, nowTs, isContinueRequest, splitAnswerCoherently } from "../shared/runtime-utils.js";
 import { getScopedConfigValue, setScopedConfigValue } from "../shared/system-settings.js";
 import { createMessageHandler } from "../shared/message-handler.js";
@@ -277,7 +277,7 @@ const COMMAND_SYSTEM = createCommandSystem({
 });
 const commandReply = COMMAND_SYSTEM.execute;
 const ADMIN_ROLE_RANK = Object.freeze({ primary_owner: 1000, owner: 90, super_admin: 80, admin: 70, moderator: 60, support: 50, watcher: 40, translator: 20, member: 0, restricted: 0 });
-const handleMessage = createMessageHandler({ OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate, notifyNewUser });
+const handleMessage = createMessageHandler({ OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, incrementUsageCounter, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate, notifyNewUser });
 async function logError(env, type, error, details = "") {
   const msg = safeString(error?.message || error, 1000);
   console.error(type, msg, details);
