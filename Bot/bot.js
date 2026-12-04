@@ -149,7 +149,7 @@ async function sendChallengeCover(env, chatId, caption, imageBase64) {
   for(let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
   const form=new FormData(); form.append("chat_id",String(chatId));
   form.append("photo",new Blob([bytes],{type:"image/jpeg"}),"daki-challenge-start.jpg");
-  form.append("caption",safeString(caption,1024)); form.append("parse_mode","HTML");
+  form.append("caption",String(caption ?? "")); form.append("parse_mode","HTML");
   const response=await fetch(TELEGRAM_API(env.TELEGRAM_BOT_TOKEN,"sendPhoto"),{method:"POST",body:form});
   const data=await response.json().catch(()=>({}));
   if(!response.ok||!data.ok) throw new Error(data.description||`Telegram sendPhoto failed: ${response.status}`);
@@ -1015,7 +1015,11 @@ async function processPanelPending(env,msg) {
       panelText("تم إنشاء التحدي","بدأت المشاركة",`العنوان: ${pending.title}`, [`المدة: ${hours} ساعة`,pending.correct_answer?"تحدٍ بإجابة صحيحة ونقاط.":"تحدٍ مفتوح للمشاركة.","يشارك كل عضو بالرد على رسالة التحدي بمحاولة واحدة فقط."]),
       {inline_keyboard:[[{text:"عرض التحدي",callback_data:`group:challenge:${pending.chat_id}`}]]}).catch(()=>{});
     const escapeChallengeHtml = (value) => String(value ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
-    const challengeCaption = `<b>✿︙بدأ التحدي الآن</b>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>${escapeChallengeHtml(pending.title)}</b>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<i>❝ ${escapeChallengeHtml(pending.question)} ❞</i>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>مدة التحدي</b>\n✿︙ ${hours} ${hours===1?"ساعة":"ساعات"}\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>طريقة المشاركة</b>\n✿︙ يرجى الرد على رسالة بدء التحدي للمشاركة.`;
+    // Telegram's native blockquote entity is supported in HTML captions. Keep it
+    // on its own lines, and cap the displayed question before building the tags
+    // so the 1024-character caption limit can never cut an HTML closing tag.
+    const challengeQuestion = Array.from(String(pending.question ?? "")).slice(0, 560).join("");
+    const challengeCaption = `<b>✿︙بدأ التحدي الآن</b>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>${escapeChallengeHtml(pending.title)}</b>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<blockquote>❝ ${escapeChallengeHtml(challengeQuestion)} ❞</blockquote>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>مدة التحدي</b>\n✿︙ ${hours} ${hours===1?"ساعة":"ساعات"}\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>طريقة المشاركة</b>\n✿︙ يرجى الرد على رسالة بدء التحدي للمشاركة.`;
     const challengeMessage = await sendChallengeCover(env,pending.chat_id,challengeCaption,CHALLENGE_START_JPG_BASE64);
     if(challengeId && challengeMessage?.message_id) {
       await env.DB.prepare("UPDATE system_bot_group_challenge_meta SET group_message_id=? WHERE challenge_id=? AND chat_id=?")
