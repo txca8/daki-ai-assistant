@@ -973,12 +973,16 @@ async function processPanelPending(env,msg) {
         return true;
       }
       await setPanelPending(env,userId,{...pending,type:"group_challenge_hours_private",correct_answer:correctAnswer});
-      await sendMessage(env,msg.chat.id,"كم ساعة يستمر التحدي؟ أرسل رقماً من 1 إلى 168.");
+      await sendMessage(env,msg.chat.id,"كم ساعة يستمر التحدي؟ أرسل رقماً من 1 إلى 24 أو من ١ إلى ٢٤.");
       return true;
     }
-    const hours=Number(String(msg.text).trim().match(/^\\d{1,3}$/)?.[0]);
-    if(!Number.isInteger(hours)||hours<1||hours>168) {
-      await sendMessage(env,msg.chat.id,"مدة التحدي من ساعة إلى 168 ساعة. أرسل رقماً صحيحاً.");
+    const rawHours=String(msg.text || "").trim()
+      .replace(/[٠-٩]/g,digit=>String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)))
+      .replace(/[۰-۹]/g,digit=>String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)));
+    const hoursText=rawHours.match(/^\\d{1,2}$/)?.[0];
+    const hours=hoursText ? Number(hoursText) : NaN;
+    if(!Number.isInteger(hours)||hours<1||hours>24) {
+      await sendMessage(env,msg.chat.id,"مدة التحدي من ساعة إلى 24 ساعة. أرسل رقماً من 1 إلى 24 أو من ١ إلى ٢٤.");
       return true;
     }
     const endsAt=new Date(Date.now()+hours*3600000).toISOString();
