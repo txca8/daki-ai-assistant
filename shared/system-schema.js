@@ -156,6 +156,12 @@ export const ADDITIONAL_SCHEMA = [
     PRIMARY KEY(system_scope,job_id,chat_id,connection_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_broadcast_recipients_pending ON system_broadcast_recipients(system_scope,job_id,status,chat_id)`,
+  `CREATE TABLE IF NOT EXISTS system_backup_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    system_scope TEXT NOT NULL DEFAULT 'bot' CHECK(system_scope IN ('business','bot')),
+    backup_type TEXT NOT NULL, status TEXT NOT NULL, details TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )`,
 ];
 
 
@@ -180,6 +186,17 @@ export async function ensureAdditionalSchemaOnce(db) {
   const pending = (async () => {
     for (const sql of ADDITIONAL_SCHEMA) {
       await db.prepare(sql).run();
+    }
+    // Upgrade legacy backup logs created before system isolation.
+    const backupInfoStatement = db.prepare("PRAGMA table_info(system_backup_logs)");
+    // Lightweight test adapters may not implement .all(); production D1 does.
+    if (typeof backupInfoStatement.all === "function") {
+      const backupColumns = await backupInfoStatement.all();
+      const names = (backupColumns.results || []).map(column => column.name);
+      if (!names.includes("system_scope")) {
+        await db.prepare("ALTER TABLE system_backup_logs ADD COLUMN system_scope TEXT NOT NULL DEFAULT 'bot'").run();
+      }
+      await db.prepare("CREATE INDEX IF NOT EXISTS idx_system_backup_logs_scope ON system_backup_logs(system_scope,id)").run();
     }
   })();
   additionalSchemaInitialization.set(db, { promise: pending });
