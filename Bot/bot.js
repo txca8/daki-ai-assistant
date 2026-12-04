@@ -238,6 +238,10 @@ async function ensureSchema(env) {
   const pending = (async () => {
     await ensureAdditionalSchemaOnce(db);
     for (const sql of BOT_ONLY_SCHEMA) await db.prepare(sql).run();
+    const challengeMetaColumns = await db.prepare("PRAGMA table_info(system_bot_group_challenge_meta)").all();
+    if (!(challengeMetaColumns.results || []).some(column => column.name === "group_message_id")) {
+      await db.prepare("ALTER TABLE system_bot_group_challenge_meta ADD COLUMN group_message_id INTEGER").run();
+    }
   })();
   botSchemaInitialization.set(db, { promise: pending });
 
@@ -998,7 +1002,14 @@ async function processPanelPending(env,msg) {
     if(pending.panel_message_id) await editBotPanel(env,pending.chat_id,pending.panel_message_id,
       panelText("تم إنشاء التحدي","بدأت المشاركة",`العنوان: ${pending.title}`, [`المدة: ${hours} ساعة`,pending.correct_answer?"تحدٍ بإجابة صحيحة ونقاط.":"تحدٍ مفتوح للمشاركة.","يمكن للأعضاء إرسال إجاباتهم مباشرة في المجموعة."]),
       {inline_keyboard:[[{text:"عرض التحدي",callback_data:`group:challenge:${pending.chat_id}`}]]}).catch(()=>{});
-    await sendMessage(env,pending.chat_id,`بدأ التحدي: ${pending.title}\\n\\n${pending.question}\\n\\nأرسل إجابتك مباشرة في المجموعة للمشاركة.`);
+    const escapeChallengeHtml = (value) => String(value ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+    const challengeMessage = await sendMessage(env,pending.chat_id,
+      `<b>🏆 تحدٍ جديد</b>\n<i>بدأ الآن</i>\n\n<b>🎯 اسم التحدي</b>\n${escapeChallengeHtml(pending.title)}\n\n<b>❓ سؤال التحدي</b>\n<blockquote>${escapeChallengeHtml(pending.question)}</blockquote>\n\n<b>⏳ الوقت المتبقي</b>\n<code>${String(hours).padStart(2,"0")}:00</code>\n\n<b>✍️ طريقة المشاركة</b>\nأرسل إجابتك مباشرة في المجموعة دون كتابة «جواب:» أو أي كلمة إضافية.`,
+      {parse_mode:"HTML"});
+    if(challengeId && challengeMessage?.message_id) {
+      await env.DB.prepare("UPDATE system_bot_group_challenge_meta SET group_message_id=? WHERE challenge_id=? AND chat_id=?")
+        .bind(Number(challengeMessage.message_id),String(pending.chat_id),challengeId).run();
+    }
     await sendMessage(env,msg.chat.id,"تم إنشاء التحدي ونشره في المجموعة. يمكن للأعضاء إرسال إجاباتهم مباشرة دون أي بادئة.");
     return true;
   }
