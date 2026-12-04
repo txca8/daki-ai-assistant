@@ -73,3 +73,21 @@ test("challenge answers support retries and award one point for the first correc
   assert.match(handler,/يمكنك المحاولة مجدداً حتى انتهاء التحدي/);
   assert.match(bot,/SUM\(a\.points\)/);
 });
+
+
+test("attachments are not downloaded or persisted by message handling",()=>{
+  assert.doesNotMatch(handler,/getFile/);
+  assert.doesNotMatch(handler,/putScopedTigrisObject/);
+  assert.doesNotMatch(handler,/upsertFileMetadata/);
+  assert.match(handler,/Attachments are intentionally never downloaded or persisted/);
+  assert.match(handler,/if \(hasAttachment && !messageText\) return/);
+});
+
+test("admin back buttons return to their parent section and duplicate labels are filtered",()=>{
+  assert.match(bot,/function panelBackTarget\(section = "home"\)/);
+  assert.match(bot,/communication: "home"/);
+  assert.match(bot,/section === "stats:users" \|\| section === "stats:groups"/);
+  assert.match(bot,/callback_data: panelBackTarget\(section\)/);
+  assert.match(bot,/toLocaleLowerCase\(\)/);
+  assert.match(bot,/فحص الاتصالات/);
+});
