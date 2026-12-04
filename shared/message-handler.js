@@ -55,49 +55,30 @@ export function createMessageHandler(deps) {
       .bind(String(chatId),day,String(actorId)).run().catch(error=>logError(env,"GROUP_ACTIVITY_TRACKING",error,`chat=${chatId}`));
   }
 
-  // A group challenge accepts one participation answer per member.
+  // A challenge answer must reply to its original announcement. Each member gets exactly one attempt.
   if (!business && isGroup && messageText && !messageText.startsWith("/")) {
-    const answerText=messageText.trim();
-    const challenge=await env.DB.prepare(`SELECT id,title,ends_at FROM system_bot_group_challenges
-      WHERE chat_id=? AND status='active' AND datetime(ends_at)>datetime('now')
-      ORDER BY id DESC LIMIT 1`).bind(String(chatId)).first();
-    if (!challenge) {
-      // No active challenge: continue normal group message processing.
-    } else {
-    const displayName=[msg.from.first_name,msg.from.last_name].filter(Boolean).join(" ")||msg.from.username||"عضو";
-    const meta=await env.DB.prepare("SELECT correct_answer FROM system_bot_group_challenge_meta WHERE challenge_id=? AND chat_id=?").bind(challenge.id,String(chatId)).first();
-    const expected=String(meta?.correct_answer||"").trim().toLocaleLowerCase("ar").replace(/[\s\p{P}\p{S}]/gu,"");
-    const actual=String(answerText).trim().toLocaleLowerCase("ar").replace(/[\s\p{P}\p{S}]/gu,"");
-    const isOpen=!expected;
-    const priorCorrect=expected?await env.DB.prepare(`SELECT id FROM system_bot_group_challenge_attempts
-      WHERE challenge_id=? AND user_id=? AND is_correct=1 LIMIT 1`).bind(challenge.id,String(actorId)).first():null;
-    if(priorCorrect) {
-      await sendMessage(env,chatId,"أجبت إجابة صحيحة وحصلت على نقطتك بالفعل في هذا التحدي.",replyOptions(msg,business));
-      return;
-    }
-    const correct=isOpen || expected===actual;
-    if(isOpen) {
+    const challenge=await env.DB.prepare(`SELECT c.id,c.title,m.group_message_id,m.correct_answer
+      FROM system_bot_group_challenges c JOIN system_bot_group_challenge_meta m ON m.challenge_id=c.id AND m.chat_id=c.chat_id
+      WHERE c.chat_id=? AND c.status='active' AND datetime(c.ends_at)>datetime('now')
+      ORDER BY c.id DESC LIMIT 1`).bind(String(chatId)).first();
+    if (challenge && Number(msg.reply_to_message?.message_id||0)===Number(challenge.group_message_id||-1)) {
+      const displayName=[msg.from.first_name,msg.from.last_name].filter(Boolean).join(" ")||msg.from.username||"عضو";
+      const answerText=messageText.trim();
+      const already=await env.DB.prepare("SELECT 1 AS found FROM system_bot_group_challenge_entries WHERE challenge_id=? AND user_id=? LIMIT 1")
+        .bind(challenge.id,String(actorId)).first();
+      if(already) return;
       const inserted=await env.DB.prepare(`INSERT OR IGNORE INTO system_bot_group_challenge_entries
         (challenge_id,chat_id,user_id,display_name,answer) VALUES(?,?,?,?,?)`)
         .bind(challenge.id,String(chatId),String(actorId),safeString(displayName,100),safeString(answerText,1500)).run();
-      if(Number(inserted?.meta?.changes||0)===0) {
-        await sendMessage(env,chatId,"تم تسجيل مشاركتك في هذا التحدي المفتوح مسبقاً.",replyOptions(msg,business));
-        return;
-      }
-    } else {
-      await env.DB.prepare(`INSERT INTO system_bot_group_challenge_entries
-        (challenge_id,chat_id,user_id,display_name,answer) VALUES(?,?,?,?,?)
-        ON CONFLICT(challenge_id,user_id) DO UPDATE SET display_name=excluded.display_name,answer=excluded.answer,submitted_at=CURRENT_TIMESTAMP`)
-        .bind(challenge.id,String(chatId),String(actorId),safeString(displayName,100),safeString(answerText,1500)).run();
-    }
-    await env.DB.prepare(`INSERT INTO system_bot_group_challenge_attempts
-      (challenge_id,chat_id,user_id,display_name,answer,is_correct,points)
-      VALUES(?,?,?,?,?,?,?)`)
-      .bind(challenge.id,String(chatId),String(actorId),safeString(displayName,100),safeString(answerText,1500),correct?1:0,correct?1:0).run();
-    await sendMessage(env,chatId,correct
-      ? `إجابة صحيحة! حصلت على نقطة في تحدي «${safeString(challenge.title,100)}».`
-      : "إجابة غير صحيحة. يمكنك المحاولة مجدداً حتى انتهاء التحدي.",replyOptions(msg,business));
-    return;
+      if(Number(inserted?.meta?.changes||0)!==1) return;
+      const expected=String(challenge.correct_answer||"").trim().toLocaleLowerCase("ar").replace(/[\s\p{P}\p{S}]/gu,"");
+      const actual=answerText.toLocaleLowerCase("ar").replace(/[\s\p{P}\p{S}]/gu,"");
+      const correct=!expected||expected===actual;
+      await env.DB.prepare(`INSERT INTO system_bot_group_challenge_attempts
+        (challenge_id,chat_id,user_id,display_name,answer,is_correct,points) VALUES(?,?,?,?,?,?,?)`)
+        .bind(challenge.id,String(chatId),String(actorId),safeString(displayName,100),safeString(answerText,1500),correct?1:0,correct?1:0).run();
+      await sendMessage(env,chatId,correct?"تم تسجيل إجابتك بنجاح.":"تم تسجيل محاولتك. الإجابة غير صحيحة.",replyOptions(msg,false));
+      return;
     }
   }
 
