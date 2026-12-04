@@ -110,10 +110,13 @@ export async function claimTursoTelegramMessage(env, scope, groupId, telegramMes
     RETURNING telegram_message_id`, [scope, groupId, value, scope, groupId, value]);
   return result.rows.length > 0;
 }
-export async function loadTursoGroupMemory(env, scope, groupId, limit = 20) {
+export async function loadTursoGroupMemory(env, scope, groupId, limit = 20, userId = null) {
   if (!['bot','business'].includes(scope)) throw new TypeError('Invalid system scope');
   const n = Math.max(1, Math.min(100, Number(limit) || 20));
-  const r = await tursoExecute(env, `SELECT id,user_id,sender,message_text,created_at FROM daki_group_memory WHERE system_scope=? AND group_id=? AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days') ORDER BY id DESC LIMIT ${n}`, [scope, groupId]);
+  // Group chat history is private to the member who generated it. Never
+  // include another member's messages or legacy rows with unknown ownership.
+  if (userId == null || String(userId).trim() === '') return [];
+  const r = await tursoExecute(env, `SELECT id,user_id,sender,message_text,created_at FROM daki_group_memory WHERE system_scope=? AND group_id=? AND user_id=? AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days') ORDER BY id DESC LIMIT ${n}`, [scope, groupId, String(userId)]);
   return r.rows.reverse();
 }
 // One-time, idempotent import of old D1 group messages into Turso.
