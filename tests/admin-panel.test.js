@@ -69,10 +69,11 @@ test("admin inputs use guided steps instead of requiring pipe-delimited fields",
   assert.doesNotMatch(bot,/match\(\/\^\(\[\^\|｜\]/);
 });
 
-test("challenge answers support retries and award one point for the first correct answer",()=>{
+test("challenge answers require replying to the challenge post and allow one attempt per member",()=>{
+  assert.match(handler,/msg\.reply_to_message\?\.message_id/);
+  assert.match(handler,/INSERT OR IGNORE INTO system_bot_group_challenge_entries/);
   assert.match(handler,/system_bot_group_challenge_attempts/);
-  assert.match(handler,/is_correct=1 LIMIT 1/);
-  assert.match(handler,/يمكنك المحاولة مجدداً حتى انتهاء التحدي/);
+  assert.doesNotMatch(handler,/يمكنك المحاولة مجدداً/);
   assert.match(bot,/SUM\(a\.points\)/);
 });
 
