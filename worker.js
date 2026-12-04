@@ -1,5 +1,6 @@
 
 import BotWorker from "./Bot/bot.js";
+import { CHALLENGE_END_JPG_BASE64 } from "./shared/challenge-art.js";
 import BusinessWorker from "./Business/business.js";
 import { purgeExpiredTursoGroupMemory } from "./database/turso.js";
 import {
@@ -141,6 +142,32 @@ export default {
         deleted: await purgeExpiredD1OperationalData(env)
       })));
       if (env?.TELEGRAM_BOT_TOKEN) {
+        ctx.waitUntil(runCleanup("Bot group challenge endings", async () => {
+          const now = new Date().toISOString();
+          const due = await env.DB.prepare(`SELECT c.id,c.chat_id,c.title,c.description,m.group_message_id
+            FROM system_bot_group_challenges c LEFT JOIN system_bot_group_challenge_meta m
+              ON m.challenge_id=c.id AND m.chat_id=c.chat_id
+            WHERE c.status='active' AND datetime(c.ends_at)<=datetime(?) ORDER BY c.id LIMIT 100`).bind(now).all();
+          let ended=0,failed=0;
+          for (const item of (due.results||[])) {
+            try {
+              if(item.group_message_id) {
+                const binary=atob(CHALLENGE_END_JPG_BASE64); const bytes=new Uint8Array(binary.length);
+                for(let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
+                const caption=`<b>✿︙انتهى التحدي</b>\n◈ ━━━━━━━━ ◆ ━━━━━━━━ ◈\n<b>${String(item.title||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}</b>\n\nانتهى الوقت المحدد للمشاركة. شكراً لجميع المشاركين.`;
+                const media={type:"photo",media:"attach://challenge_end",caption,parse_mode:"HTML"};
+                const form=new FormData(); form.append("chat_id",String(item.chat_id)); form.append("message_id",String(item.group_message_id));
+                form.append("media",JSON.stringify(media)); form.append("challenge_end",new Blob([bytes],{type:"image/jpeg"}),"daki-challenge-end.jpg");
+                const response=await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/editMessageMedia`,{method:"POST",body:form});
+                const result=await response.json().catch(()=>({}));
+                if(!response.ok||!result.ok) throw new Error(result.description||`Telegram ${response.status}`);
+              }
+              await env.DB.prepare("UPDATE system_bot_group_challenges SET status='closed' WHERE id=? AND status='active'").bind(item.id).run();
+              ended++;
+            } catch(error) { failed++; console.error("DAKI_CHALLENGE_END",JSON.stringify({id:item.id,error:String(error?.message||error).slice(0,180)})); }
+          }
+          return {due:(due.results||[]).length,ended,failed};
+        }));
         ctx.waitUntil(runCleanup("Bot group scheduled alerts", async () => {
           await env.DB.prepare(`CREATE TABLE IF NOT EXISTS system_group_alerts (
             id INTEGER PRIMARY KEY AUTOINCREMENT, system_scope TEXT NOT NULL CHECK(system_scope='bot'),
