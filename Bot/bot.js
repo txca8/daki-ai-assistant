@@ -539,7 +539,53 @@ function panelText(title, continuation = "", description = "", details = []) {
   const extra = Array.isArray(details) ? details : (details ? [details] : []);
   return [title, continuation, description, ...extra].map(v => String(v ?? "").trim()).filter(Boolean).map(v => `✿︙${v}`).join("\n");
 }
-function panelMarkup(rows) { return { inline_keyboard: [...rows, [{ text: "رجوع", callback_data: "panel:home" }]] }; }
+function panelBackTarget(section = "home") {
+  const parents = {
+    communication: "home", community: "home", ai: "home", security: "home",
+    monitoring: "home", data: "home", tasks: "home", development: "home",
+    alerts: "communication", ads: "communication", broadcast: "communication",
+    welcome: "communication", subscription: "communication",
+    stats: "community", blocked: "community",
+    "ai:manage": "ai", providers: "ai", usage: "ai",
+    roles: "security", memory: "security", emergency: "security", settings: "security", "settings:model": "security", identity: "security",
+    errors: "monitoring", events: "monitoring", audit: "monitoring", health: "monitoring",
+    backups: "data", content: "data",
+    scheduled: "tasks", maintenance: "tasks",
+    versions: "development", changes: "development"
+  };
+  if (section === "stats:users" || section === "stats:groups") return "panel:community";
+  const parent = parents[section] || "home";
+  return `panel:${parent}`;
+}
+function panelMarkup(rows, section = "home") {
+  const seen = new Set();
+  const uniqueRows = (Array.isArray(rows) ? rows : []).map(row => (Array.isArray(row) ? row : []).filter(button => {
+    const key = String(button?.text || button?.callback_data || button?.url || "").replace(/\s+/g, " ").trim().toLocaleLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })).filter(row => row.length);
+  return { inline_keyboard: [...uniqueRows, [{ text: "رجوع", callback_data: panelBackTarget(section) }]] };
+}
+function panelParentForCallback(data = "") {
+  const value = String(data);
+  if (value.startsWith("panel:broadcast:")) return "broadcast";
+  if (value.startsWith("panel:ban:")) return "blocked";
+  if (value.startsWith("panel:memory:")) return "memory";
+  if (value.startsWith("panel:role:")) return "roles";
+  if (value.startsWith("panel:content:")) return "content";
+  if (value.startsWith("panel:backup:")) return "backups";
+  if (value.startsWith("panel:cron:")) return "scheduled";
+  if (value.startsWith("panel:rollback:")) return "versions";
+  if (value.startsWith("panel:input:")) {
+    const type = value.slice("panel:input:".length);
+    if (type.startsWith("subscription_" ) || type.startsWith("welcome_text")) return "communication";
+    if (type === "custom_command") return "content";
+    if (["clearmemory", "addadmin", "removeadmin", "role_target", "bot_name"].includes(type)) return "security";
+  }
+  if (value.startsWith("panel:stats:")) return "community";
+  return "home";
+}
 async function editBroadcastMessage(env, message, textValue, keyboard = null) {
   if (!message?.chat?.id || !message?.message_id) return false;
   const isPhoto = Array.isArray(message.photo) && message.photo.length > 0;
@@ -585,6 +631,7 @@ async function groupAdmin(env, chatId, userId) {
 }
 function modelLabel(model) { return model.includes("gemma") ? "Gemma" : model.includes("llama") ? "Llama 3.3" : model; }
 async function renderPanel(env,query,section="home") {
+  const markup = rows => panelMarkup(rows, section);
   if (section === "home") {
     const caption=panelText("لوحة الإدارة","DAKI Bot","إدارة النظام من واجهة موحدة. اختر القسم المطلوب.");
     const keyboard={inline_keyboard:PANEL_MAIN_ROWS};
@@ -603,15 +650,15 @@ async function renderPanel(env,query,section="home") {
     community: { title:"إدارة المجتمع", desc:"متابعة المستخدمين والمجموعات والإحصاءات وحالات الحظر.", rows:[[ {text:"المستخدمون",callback_data:"panel:stats:users"},{text:"المجموعات",callback_data:"panel:stats:groups"} ],[{text:"الإحصائيات",callback_data:"panel:stats"},{text:"إدارة الحظر",callback_data:"panel:blocked"}]] },
     ai: { title:"مركز الذكاء", desc:"تشغيل المساعد وإدارة النموذج ومراجعة المزودات والاستهلاك.", rows:[[ {text:"إدارة الذكاء",callback_data:"panel:ai:manage"},{text:"مراقبة المزودات",callback_data:"panel:providers"} ],[{text:"مصدر الاستهلاك",callback_data:"panel:usage"}]] },
     security: { title:"الأمان والصلاحيات", desc:"إدارة المشرفين والذاكرة والحماية والإعدادات العامة.", rows:[[ {text:"الصلاحيات",callback_data:"panel:roles"},{text:"إدارة الذاكرة",callback_data:"panel:memory"} ],[{text:"وضع الطوارئ",callback_data:"panel:emergency"},{text:"الإعدادات العامة",callback_data:"panel:settings"}]] },
-    monitoring: { title:"مراقبة النظام", desc:"الأخطاء والتنبيهات وسجل العمليات وسلامة الخدمات.", rows:[[ {text:"مركز الأخطاء",callback_data:"panel:errors"},{text:"مراقبة النظام",callback_data:"panel:health"} ],[{text:"سجل العمليات",callback_data:"panel:audit"},{text:"مركز الأحداث",callback_data:"panel:events"}]] },
+    monitoring: { title:"مراقبة النظام", desc:"الأخطاء والتنبيهات وسجل العمليات وسلامة الخدمات.", rows:[[ {text:"مركز الأخطاء",callback_data:"panel:errors"},{text:"فحص الاتصالات",callback_data:"panel:health"} ],[{text:"سجل العمليات",callback_data:"panel:audit"},{text:"مركز الأحداث",callback_data:"panel:events"}]] },
     data: { title:"النسخ والبيانات", desc:"إنشاء النسخ الاحتياطية ومراجعة المحتوى المخصص.", rows:[[ {text:"النسخ الاحتياطية",callback_data:"panel:backups"},{text:"إدارة المحتوى",callback_data:"panel:content"}]] },
     tasks: { title:"إدارة المهام", desc:"إدارة المهام المجدولة وحالة الصيانة.", rows:[[ {text:"المهام المجدولة",callback_data:"panel:scheduled"} ],[{text:"وضع الصيانة",callback_data:"panel:maintenance"}]] },
     development: { title:"سجل التطوير", desc:"معلومات الإصدار الحالي وسجل التغييرات المتاح.", rows:[[ {text:"إدارة الإصدارات",callback_data:"panel:versions"},{text:"ماذا تغير؟",callback_data:"panel:changes"}]] }
   };
-  if (groupedSections[section]) { const item=groupedSections[section]; return editPanelMessage(env,query,panelText(item.title,"لوحة الإدارة",item.desc),panelMarkup(item.rows)); }
+  if (groupedSections[section]) { const item=groupedSections[section]; return editPanelMessage(env,query,panelText(item.title,"لوحة الإدارة",item.desc),markup(item.rows)); }
   if (section === "alerts") {
     const enabled=await getSetting(env,"alerts_enabled","1");
-    return editPanelMessage(env,query,panelText("التنبيهات","إشعارات المالك",`تنبيهات أخطاء Bot: ${enabled==="1"?"مفعّلة":"متوقفة"}`,["عند التفعيل تُرسل الأخطاء المسجلة إلى المالك الرئيسي.","تسجيل الأخطاء في قاعدة البيانات يستمر حتى عند إيقاف الإشعارات."]),panelMarkup([[{text:enabled==="1"?"إيقاف إشعارات الأخطاء":"تشغيل إشعارات الأخطاء",callback_data:"panel:alerts:toggle"}]]));
+    return editPanelMessage(env,query,panelText("التنبيهات","إشعارات المالك",`تنبيهات أخطاء Bot: ${enabled==="1"?"مفعّلة":"متوقفة"}`,["عند التفعيل تُرسل الأخطاء المسجلة إلى المالك الرئيسي.","تسجيل الأخطاء في قاعدة البيانات يستمر حتى عند إيقاف الإشعارات."]),markup([[{text:enabled==="1"?"إيقاف إشعارات الأخطاء":"تشغيل إشعارات الأخطاء",callback_data:"panel:alerts:toggle"}]]));
   }
   if (section === "ai:manage") {
     const enabled=await getSetting(env,"ai_enabled","1");
@@ -619,18 +666,18 @@ async function renderPanel(env,query,section="home") {
     const rows=[];
     if(query.from?.id===Number(OWNER_ID)||await hasPermission(env,String(query.from?.id||""),"ai.toggle")) rows.push([{text:enabled==="1"?"إيقاف الذكاء الاصطناعي":"تشغيل الذكاء الاصطناعي",callback_data:"panel:ai:toggle"}]);
     if(query.from?.id===Number(OWNER_ID)||await hasPermission(env,String(query.from?.id||""),"ai.manage")) rows.push([{text:"تغيير النموذج",callback_data:"panel:settings:model"}]);
-    return editPanelMessage(env,query,panelText("إدارة الذكاء","المساعد الذكي",`حالة الذكاء الاصطناعي: ${enabled==="1"?"مفعّل":"متوقف"}`,[`النموذج الافتراضي: ${modelLabel(model)}`,"عند إيقاف الذكاء الاصطناعي تبقى أوامر البوت ولوحات الإدارة متاحة." ]),panelMarkup(rows));
+    return editPanelMessage(env,query,panelText("إدارة الذكاء","المساعد الذكي",`حالة الذكاء الاصطناعي: ${enabled==="1"?"مفعّل":"متوقف"}`,[`النموذج الافتراضي: ${modelLabel(model)}`,"عند إيقاف الذكاء الاصطناعي تبقى أوامر البوت ولوحات الإدارة متاحة." ]),markup(rows));
   }
   if (section === "ads") {
     const enabled = await getSetting(env,"subscription_enabled","0");
     const welcome = await getSetting(env,"welcome_text","رسالة الترحيب الافتراضية");
-    return editPanelMessage(env,query,panelText("مركز الإعلانات","إعدادات التواصل","إدارة الإذاعة ورسالة الترحيب والاشتراك.",[`الاشتراك الإجباري: ${enabled==="1"?"مفعّل":"متوقف"}`,`رسالة الترحيب: ${safeString(welcome,220)}`,"إرسال إعلان جديد يبدأ من صفحة الإذاعة."]),panelMarkup([[{text:"إنشاء إذاعة",callback_data:"panel:broadcast"}],[{text:"إدارة الترحيب",callback_data:"panel:welcome"},{text:"إعداد الاشتراك",callback_data:"panel:subscription"}]]));
+    return editPanelMessage(env,query,panelText("مركز الإعلانات","إعدادات التواصل","إدارة الإذاعة ورسالة الترحيب والاشتراك.",[`الاشتراك الإجباري: ${enabled==="1"?"مفعّل":"متوقف"}`,`رسالة الترحيب: ${safeString(welcome,220)}`,"إرسال إعلان جديد يبدأ من صفحة الإذاعة."]),markup([[{text:"إنشاء إذاعة",callback_data:"panel:broadcast"}],[{text:"إدارة الترحيب",callback_data:"panel:welcome"},{text:"إعداد الاشتراك",callback_data:"panel:subscription"}]]));
   }
   if (section === "blocked") {
     const rows = await env.DB.prepare("SELECT user_id,reason,blocked_by,created_at FROM system_bans WHERE system_scope='bot' ORDER BY created_at DESC LIMIT 20").all();
     const items = (rows.results || []).map((r,i)=>`${i+1}. ${r.user_id} — ${safeString(r.reason||"دون سبب",100)} — ${String(r.created_at||"").slice(0,16)}`);
     const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM system_bans WHERE system_scope='bot'").first();
-    return editPanelMessage(env,query,panelText("إدارة الحظر","حظر مستخدمي DAKI",`المحظورون حالياً: ${Number(total?.n||0)}`,[...(items.length?items:["لا توجد حسابات محظورة."]),"الحظر يمنع المستخدم من استخدام نظام Bot، ولا يحظره من Telegram."]),panelMarkup([[{text:"حظر مستخدم",callback_data:"panel:ban:add"},{text:"فك حظر",callback_data:"panel:ban:remove"}]]));
+    return editPanelMessage(env,query,panelText("إدارة الحظر","حظر مستخدمي DAKI",`المحظورون حالياً: ${Number(total?.n||0)}`,[...(items.length?items:["لا توجد حسابات محظورة."]),"الحظر يمنع المستخدم من استخدام نظام Bot، ولا يحظره من Telegram."]),markup([[{text:"حظر مستخدم",callback_data:"panel:ban:add"},{text:"فك حظر",callback_data:"panel:ban:remove"}]]));
   }
   if (section === "errors" || section === "events" || section === "audit") {
     const table = section === "audit" ? "system_audit_logs" : section === "events" ? "system_alerts" : "system_error_logs";
@@ -641,82 +688,82 @@ async function renderPanel(env,query,section="home") {
       if (section === "events") return `${i+1}. ${safeString(r.alert_type,70)} — ${safeString(r.message,180)} — ${safeString(r.created_at,30)}`;
       return `${i+1}. ${safeString(r.error_type,70)} — ${safeString(r.error_message,180)} — ${safeString(r.created_at,30)}`;
     });
-    return editPanelMessage(env,query,panelText(title,"آخر 15 سجلاً","سجلات Bot فقط.",items.length?items:["لا توجد سجلات متاحة."]),panelMarkup([]));
+    return editPanelMessage(env,query,panelText(title,"آخر 15 سجلاً","سجلات Bot فقط.",items.length?items:["لا توجد سجلات متاحة."]),markup([]));
   }
   if (section === "health") {
     const model = await getSetting(env,"model",MODEL);
     const db = await env.DB.prepare("SELECT 1 AS ok").first();
     const settings = await loadSystemConfig(env,"bot");
     const lines = [`قاعدة D1: ${db?.ok===1?"متاحة":"غير متاحة"}`,`النموذج: ${modelLabel(model)}`,`Workers AI: ${env.AI?"متصل":"غير مربوط"}`,`Gemini: ${env.GEMINI_API_KEY?"مهيأ":"غير مهيأ"}`,`Groq: ${env.GROQ_API_KEY?"مهيأ":"غير مهيأ"}`,`OpenRouter: ${env.OPENROUTER_API_KEY?"مهيأ":"غير مهيأ"}`,`تسجيل الأحداث: ${settings.log_events_enabled==="1"?"مفعّل":"متوقف"}`];
-    return editPanelMessage(env,query,panelText("مراقبة النظام","فحص الاتصالات", "فحص إعدادات الربط المتاحة دون إرسال طلبات اختبار للمزودات.",lines),panelMarkup([]));
+    return editPanelMessage(env,query,panelText("مراقبة النظام","فحص الاتصالات", "فحص إعدادات الربط المتاحة دون إرسال طلبات اختبار للمزودات.",lines),markup([]));
   }
   if (section === "providers") {
     const model = await getSetting(env,"model",MODEL);
-    return editPanelMessage(env,query,panelText("مراقبة المزودات","إعدادات الربط",`النموذج الافتراضي: ${modelLabel(model)}`,[`Workers AI: ${env.AI?"متصل":"غير مربوط"}`,`Gemini: ${env.GEMINI_API_KEY?"مهيأ":"غير مهيأ"}`,`Groq: ${env.GROQ_API_KEY?"مهيأ":"غير مهيأ"}`,`OpenRouter: ${env.OPENROUTER_API_KEY?"مهيأ":"غير مهيأ"}`,"هذه حالة إعدادات الربط، وليست اختباراً حياً لسلامة المزود."]),panelMarkup([[{text:"تغيير النموذج",callback_data:"panel:settings:model"}]]));
+    return editPanelMessage(env,query,panelText("مراقبة المزودات","إعدادات الربط",`النموذج الافتراضي: ${modelLabel(model)}`,[`Workers AI: ${env.AI?"متصل":"غير مربوط"}`,`Gemini: ${env.GEMINI_API_KEY?"مهيأ":"غير مهيأ"}`,`Groq: ${env.GROQ_API_KEY?"مهيأ":"غير مهيأ"}`,`OpenRouter: ${env.OPENROUTER_API_KEY?"مهيأ":"غير مهيأ"}`,"هذه حالة إعدادات الربط، وليست اختباراً حياً لسلامة المزود."]),markup([[{text:"تغيير النموذج",callback_data:"panel:settings:model"}]]));
   }
   if (section === "usage") {
     const rows = await env.DB.prepare("SELECT event_type,COALESCE(SUM(quantity),0) AS total FROM system_usage_stats WHERE system_scope='bot' AND event_date>=date('now','-29 days') GROUP BY event_type ORDER BY total DESC LIMIT 10").all();
     const items = (rows.results||[]).map(r=>`${safeString(r.event_type,70)}: ${Number(r.total||0)}`);
-    return editPanelMessage(env,query,panelText("مصدر الاستهلاك","آخر 30 يوماً","الأرقام من سجل الاستخدام المحلي المتاح.",items.length?items:["لا توجد بيانات استخدام مسجلة."]),panelMarkup([]));
+    return editPanelMessage(env,query,panelText("مصدر الاستهلاك","آخر 30 يوماً","الأرقام من سجل الاستخدام المحلي المتاح.",items.length?items:["لا توجد بيانات استخدام مسجلة."]),markup([]));
   }
   if (section === "backups") {
     const rows = await env.DB.prepare("SELECT backup_type,status,details,created_at FROM system_backup_logs WHERE system_scope='bot' ORDER BY id DESC LIMIT 10").all();
     const items = (rows.results||[]).map((r,i)=>`${i+1}. ${safeString(r.backup_type,50)} — ${safeString(r.status,30)} — ${safeString(r.created_at,30)}`);
-    return editPanelMessage(env,query,panelText("النسخ الاحتياطية","سجل النسخ","إنشاء نسخة بيانات الخدمات المتصلة أو استعادة ملف JSON سابق. لا تتضمن النسخة ملفات Tigris الثنائية.",items.length?items:["لا توجد نسخ مسجلة بعد."]),panelMarkup([[{text:"إنشاء نسخة احتياطية",callback_data:"panel:backup:create"}],[{text:"طريقة الاستعادة",callback_data:"panel:backup:restorehelp"}]]));
+    return editPanelMessage(env,query,panelText("النسخ الاحتياطية","سجل النسخ","إنشاء نسخة بيانات الخدمات المتصلة أو استعادة ملف JSON سابق. لا تتضمن النسخة ملفات Tigris الثنائية.",items.length?items:["لا توجد نسخ مسجلة بعد."]),markup([[{text:"إنشاء نسخة احتياطية",callback_data:"panel:backup:create"}],[{text:"طريقة الاستعادة",callback_data:"panel:backup:restorehelp"}]]));
   }
   if (section === "content") {
     const rows = await env.DB.prepare("SELECT command_name,category,description,enabled FROM system_custom_commands WHERE system_scope='bot' ORDER BY command_name LIMIT 20").all();
     const items = (rows.results||[]).map((r,i)=>`${i+1}. /${safeString(r.command_name,40)} — ${r.enabled?"مفعّل":"متوقف"} — ${safeString(r.description||r.category,80)}`);
     const keyboard=(rows.results||[]).flatMap(r=>[[{text:`${r.enabled?"إيقاف":"تفعيل"} /${r.command_name}`,callback_data:`panel:content:toggle:${r.command_name}`},{text:`حذف /${r.command_name}`,callback_data:`panel:content:deleteask:${r.command_name}`}]]);
     keyboard.push([{text:"إضافة أمر مخصص",callback_data:"panel:input:custom_command"}]);
-    return editPanelMessage(env,query,panelText("إدارة المحتوى","الأوامر المخصصة","تعديل أوامر Bot النصية فقط. عند الإضافة أرسل أربعة أسطر: اسم الأمر، الوصف، الرد، الرتبة.",items.length?items:["لا توجد أوامر مخصصة مسجلة."]),panelMarkup(keyboard));
+    return editPanelMessage(env,query,panelText("إدارة المحتوى","الأوامر المخصصة","تعديل أوامر Bot النصية فقط. عند الإضافة أرسل أربعة أسطر: اسم الأمر، الوصف، الرد، الرتبة.",items.length?items:["لا توجد أوامر مخصصة مسجلة."]),markup(keyboard));
   }
   if (section === "roles") {
     const rows = await env.DB.prepare("SELECT user_id,role,added_by,created_at FROM system_admins WHERE system_scope='bot' ORDER BY created_at DESC LIMIT 20").all();
     const items = (rows.results || []).map((r,i)=>`${i+1}. ${r.user_id} — ${safeString(r.role,32)}`);
     const buttons = (rows.results || []).filter(r=>String(r.user_id)!==OWNER_ID).map(r=>[{text:`إدارة ${r.user_id}`,callback_data:`panel:role:manage:${r.user_id}`}]);
     buttons.unshift([{text:"إضافة مشرف / تعيين رتبة",callback_data:"panel:input:role_target"}]);
-    return editPanelMessage(env,query,panelText("الصلاحيات","مشرفو Bot", "إدارة الرتب والصلاحيات الخاصة بنظام Bot فقط.",items.length?items:["لا يوجد مشرفون إضافيون."]),panelMarkup(buttons));
+    return editPanelMessage(env,query,panelText("الصلاحيات","مشرفو Bot", "إدارة الرتب والصلاحيات الخاصة بنظام Bot فقط.",items.length?items:["لا يوجد مشرفون إضافيون."]),markup(buttons));
   }
   if (section === "memory") {
-    return editPanelMessage(env,query,panelText("إدارة الذاكرة","مسح ذاكرة مستخدم","هذه العملية تمسح محادثات وذاكرة Bot للمستخدم المحدد فقط.","استخدم الزر لبدء طلب المسح، ثم أدخل معرف المستخدم."),panelMarkup([[{text:"مسح ذاكرة مستخدم",callback_data:"panel:input:clearmemory"}]]));
+    return editPanelMessage(env,query,panelText("إدارة الذاكرة","مسح ذاكرة مستخدم","هذه العملية تمسح محادثات وذاكرة Bot للمستخدم المحدد فقط.","استخدم الزر لبدء طلب المسح، ثم أدخل معرف المستخدم."),markup([[{text:"مسح ذاكرة مستخدم",callback_data:"panel:input:clearmemory"}]]));
   }
   if (section === "emergency") {
     const active = await getSetting(env,"emergency_mode","0");
-    return editPanelMessage(env,query,panelText("وضع الطوارئ","حالة الإعداد",`الحالة: ${active==="1"?"مفعّل":"متوقف"}`,["عند التفعيل يتوقف Bot عن الرد على المستخدمين العاديين، مع بقاء وصول المالك إلى الإدارة.","لا يؤثر هذا المفتاح على Telegram Business."]),panelMarkup([[{text:active==="1"?"إيقاف وضع الطوارئ":"تشغيل وضع الطوارئ",callback_data:"panel:emergency:toggle"}]]));
+    return editPanelMessage(env,query,panelText("وضع الطوارئ","حالة الإعداد",`الحالة: ${active==="1"?"مفعّل":"متوقف"}`,["عند التفعيل يتوقف Bot عن الرد على المستخدمين العاديين، مع بقاء وصول المالك إلى الإدارة.","لا يؤثر هذا المفتاح على Telegram Business."]),markup([[{text:active==="1"?"إيقاف وضع الطوارئ":"تشغيل وضع الطوارئ",callback_data:"panel:emergency:toggle"}]]));
   }
   if (section === "scheduled") {
     try {
       const schedules=await getWorkerSchedules(env);
       const items=schedules.map((x,i)=>`${i+1}. ${x.cron} (UTC)`);
-      return editPanelMessage(env,query,panelText("المهام المجدولة","Cloudflare Cron", "الجداول الفعلية المسجلة على Worker.",items.length?items:["لا توجد جداول مسجلة."]),panelMarkup([[{text:"كل دقيقة",callback_data:"panel:cron:confirm:minute"},{text:"كل 5 دقائق",callback_data:"panel:cron:confirm:five"}],[{text:"كل 15 دقيقة",callback_data:"panel:cron:confirm:fifteen"},{text:"كل ساعة",callback_data:"panel:cron:confirm:hour"}],[{text:"مرة يومياً",callback_data:"panel:cron:confirm:daily"}]]));
-    } catch(error) { return editPanelMessage(env,query,panelText("المهام المجدولة","تعذر الاتصال",safeString(error.message,400),["أضف بيانات Cloudflare المطلوبة كأسرار في إعدادات Worker."]),panelMarkup([])); }
+      return editPanelMessage(env,query,panelText("المهام المجدولة","Cloudflare Cron", "الجداول الفعلية المسجلة على Worker.",items.length?items:["لا توجد جداول مسجلة."]),markup([[{text:"كل دقيقة",callback_data:"panel:cron:confirm:minute"},{text:"كل 5 دقائق",callback_data:"panel:cron:confirm:five"}],[{text:"كل 15 دقيقة",callback_data:"panel:cron:confirm:fifteen"},{text:"كل ساعة",callback_data:"panel:cron:confirm:hour"}],[{text:"مرة يومياً",callback_data:"panel:cron:confirm:daily"}]]));
+    } catch(error) { return editPanelMessage(env,query,panelText("المهام المجدولة","تعذر الاتصال",safeString(error.message,400),["أضف بيانات Cloudflare المطلوبة كأسرار في إعدادات Worker."]),markup([])); }
   }
   if (section === "versions") {
     try {
       const deployments=await listWorkerDeployments(env);
       const items=deployments.slice(0,10).flatMap((d,i)=>(d.versions||[]).map(v=>`${i+1}. ${v.version_id} — ${v.percentage}% — ${String(d.created_on||"").slice(0,16)}`));
       const buttons=deployments.flatMap(d=>(d.versions||[]).map(v=>[{text:`تراجع إلى ${v.version_id.slice(0,8)}`,callback_data:`panel:rollback:confirm:${v.version_id}`}])).slice(0,8);
-      return editPanelMessage(env,query,panelText("إدارة الإصدارات",`إصدار الكود: ${VERSION}`,"إصدارات النشر الفعلية في Cloudflare. التراجع ينشئ عملية نشر جديدة بنسبة 100% للإصدار المختار.",items.length?items:["لا توجد إصدارات متاحة."]),panelMarkup(buttons));
-    } catch(error) { return editPanelMessage(env,query,panelText("إدارة الإصدارات","تعذر الاتصال",safeString(error.message,400),["أضف بيانات Cloudflare المطلوبة كأسرار في إعدادات Worker."]),panelMarkup([])); }
+      return editPanelMessage(env,query,panelText("إدارة الإصدارات",`إصدار الكود: ${VERSION}`,"إصدارات النشر الفعلية في Cloudflare. التراجع ينشئ عملية نشر جديدة بنسبة 100% للإصدار المختار.",items.length?items:["لا توجد إصدارات متاحة."]),markup(buttons));
+    } catch(error) { return editPanelMessage(env,query,panelText("إدارة الإصدارات","تعذر الاتصال",safeString(error.message,400),["أضف بيانات Cloudflare المطلوبة كأسرار في إعدادات Worker."]),markup([])); }
   }
   if (section === "changes") {
-    return editPanelMessage(env,query,panelText("ماذا تغير؟",`الإصدار الحالي: ${VERSION}`,"أحدث تحديث للوحة Bot الموحدة:",["إضافة لوحات الصور المحلية للخاص والمجموعات والإدارة.","إدارة حظر المستخدمين والرتب والصلاحيات.","تفعيل وضع الطوارئ والتحكم بالذكاء الاصطناعي.","إدارة الأوامر المخصصة وتفعيلها وحذفها.","إضافة أزرار روابط اختيارية إلى الإذاعة.","توسيع النسخ الاحتياطي ليشمل نشاط المجموعات والتحديات والتنبيهات.","التفاصيل الكاملة في DAKI-UNIFIED-PANEL-UPDATE.md."]),panelMarkup([]));
+    return editPanelMessage(env,query,panelText("ماذا تغير؟",`الإصدار الحالي: ${VERSION}`,"أحدث تحديث للوحة Bot الموحدة:",["إضافة لوحات الصور المحلية للخاص والمجموعات والإدارة.","إدارة حظر المستخدمين والرتب والصلاحيات.","تفعيل وضع الطوارئ والتحكم بالذكاء الاصطناعي.","إدارة الأوامر المخصصة وتفعيلها وحذفها.","إضافة أزرار روابط اختيارية إلى الإذاعة.","توسيع النسخ الاحتياطي ليشمل نشاط المجموعات والتحديات والتنبيهات.","التفاصيل الكاملة في DAKI-UNIFIED-PANEL-UPDATE.md."]),markup([]));
   }
-  if (section === "identity") return editPanelMessage(env,query,panelText("هوية البوت","الاسم الحالي",await getSetting(env,"bot_name","DAKI"),["يمكنك تغيير الاسم من الزر أدناه."]),panelMarkup([[{text:"تعيين الاسم",callback_data:"panel:input:bot_name"}]]));
+  if (section === "identity") return editPanelMessage(env,query,panelText("هوية البوت","الاسم الحالي",await getSetting(env,"bot_name","DAKI"),["يمكنك تغيير الاسم من الزر أدناه."]),markup([[{text:"تعيين الاسم",callback_data:"panel:input:bot_name"}]]));
   if (section === "welcome") {
     const languages = [["ar","العربية"],["en","English"],["de","Deutsch"],["fr","Français"],["es","Español"],["tr","Türkçe"],["pt","Português"],["it","Italiano"],["ru","Русский"],["zh","中文"],["fa","فارسی"],["uk","Українська"],["ja","日本語"],["hi","हिन्दी"],["id","Indonesia"]];
     const rows=[]; for(let i=0;i<languages.length;i+=2) rows.push(languages.slice(i,i+2).map(([code,label])=>({text:label,callback_data:`panel:input:welcome_text_${code}`})));
     return editPanelMessage(env,query,panelText("رسالة الترحيب","إعداد اللغات","اختر لغة الرسالة التي تريد تعديلها. تبقى بقية اللغات على رسائلها الافتراضية."),{inline_keyboard:[...rows,[{text:"رجوع",callback_data:"panel:home"}]]});
   }
-  if (section === "broadcast") return editPanelMessage(env,query,panelText("الإذاعة","تحديد الجمهور","اختر الفئة التي تريد إرسال الإعلان إليها."),panelMarkup([[{text:"الخاص",callback_data:"panel:broadcast:private"},{text:"المجموعات",callback_data:"panel:broadcast:groups"}],[{text:"الجميع",callback_data:"panel:broadcast:all"}]]));
+  if (section === "broadcast") return editPanelMessage(env,query,panelText("الإذاعة","تحديد الجمهور","اختر الفئة التي تريد إرسال الإعلان إليها."),markup([[{text:"الخاص",callback_data:"panel:broadcast:private"},{text:"المجموعات",callback_data:"panel:broadcast:groups"}],[{text:"الجميع",callback_data:"panel:broadcast:all"}]]));
   if (section === "subscription") {
     const enabled=await getSetting(env,"subscription_enabled","0");
     const channel=await getSetting(env,"subscription_channel","");
     const textValue=await getSetting(env,"subscription_text","يرجى الاشتراك في القناة لمتابعة استخدام DAKI.");
-    return editPanelMessage(env,query,panelText("الاشتراك الإجباري","حالة الخدمة",`الحالة: ${enabled==="1"?"مفعّل":"متوقف"}`,[`القناة: ${channel||"غير محددة"}`,`الرسالة: ${safeString(textValue,250)}`]),panelMarkup([[{text:"تعيين الرسالة",callback_data:"panel:input:subscription_text"},{text:"تعيين القناة",callback_data:"panel:input:subscription_channel"}],[{text:"رابط القناة",callback_data:"panel:input:subscription_url"}],[{text:enabled==="1"?"إيقاف الاشتراك":"تفعيل الاشتراك",callback_data:"panel:subscription:toggle"},{text:(await getSetting(env,"subscription_notify","0"))==="1"?"إيقاف إشعار الاشتراك":"تشغيل إشعار الاشتراك",callback_data:"panel:subscription:notify"}]]));
+    return editPanelMessage(env,query,panelText("الاشتراك الإجباري","حالة الخدمة",`الحالة: ${enabled==="1"?"مفعّل":"متوقف"}`,[`القناة: ${channel||"غير محددة"}`,`الرسالة: ${safeString(textValue,250)}`]),markup([[{text:"تعيين الرسالة",callback_data:"panel:input:subscription_text"},{text:"تعيين القناة",callback_data:"panel:input:subscription_channel"}],[{text:"رابط القناة",callback_data:"panel:input:subscription_url"}],[{text:enabled==="1"?"إيقاف الاشتراك":"تفعيل الاشتراك",callback_data:"panel:subscription:toggle"},{text:(await getSetting(env,"subscription_notify","0"))==="1"?"إيقاف إشعار الاشتراك":"تشغيل إشعار الاشتراك",callback_data:"panel:subscription:notify"}]]));
   }
-  if (section === "stats") return editPanelMessage(env,query,panelText("الإحصائيات","بيانات الاستخدام","اختر نوع الإحصائية التي تريد عرضها."),panelMarkup([[{text:"المجموعات",callback_data:"panel:stats:groups"},{text:"المستخدمون",callback_data:"panel:stats:users"}]]));
+  if (section === "stats") return editPanelMessage(env,query,panelText("الإحصائيات","بيانات الاستخدام","اختر نوع الإحصائية التي تريد عرضها."),markup([[{text:"المجموعات",callback_data:"panel:stats:groups"},{text:"المستخدمون",callback_data:"panel:stats:users"}]]));
   if (section === "settings") {
     const notify=await getSetting(env,"join_notify","1");
     const model=await getSetting(env,"model",MODEL);
@@ -728,7 +775,7 @@ async function renderPanel(env,query,section="home") {
       `وضع الصيانة: ${(await getSetting(env,"maintenance","0"))==="1"?"مفعّل":"متوقف"}`,
       `وضع الطوارئ: ${(await getSetting(env,"emergency_mode","0"))==="1"?"مفعّل":"متوقف"}`,
       "المالك الرئيسي محمي من الإزالة والحظر."
-    ]),panelMarkup(rows));
+    ]),markup(rows));
   }
     if (section === "maintenance") {
     if (String(query?.from?.id || "") !== OWNER_ID) {
@@ -741,7 +788,7 @@ async function renderPanel(env,query,section="home") {
       env,
       query,
       panelText("وضع الصيانة","حالة الخدمة",active ? "الصيانة مفعّلة." : "الصيانة متوقفة.",["يمكنك تغيير الحالة من الزر أدناه."]),
-      panelMarkup([[
+      markup([[
         {
           text: active ? "إيقاف وضع الصيانة" : "تشغيل وضع الصيانة",
           callback_data: "panel:maintenance:toggle"
@@ -751,14 +798,14 @@ async function renderPanel(env,query,section="home") {
   }
   if (section === "settings:model") {
     const rows=ALLOWED_AI_MODELS.map((m,i)=>[{text:modelLabel(m),callback_data:`panel:model:${i}`}]);
-    return editPanelMessage(env,query,panelText("النموذج الافتراضي","إعداد الذكاء","اختر النموذج الذي يستخدمه البوت افتراضياً."),panelMarkup(rows));
+    return editPanelMessage(env,query,panelText("النموذج الافتراضي","إعداد الذكاء","اختر النموذج الذي يستخدمه البوت افتراضياً."),markup(rows));
   }
   if (section === "stats:groups") {
     const total = await countGroupProfiles(env, "bot");
     const rows = await getTopUsageEntities(env, "bot", "group", "group_message", null, 10);
     const top = rows.map((r,i)=>`${i+1}. ${r.entity_id} — ${Number(r.metric_value || 0)} رسالة`).join("\n");
     const body = total ? `أفضل 10 مجموعات تفاعلاً:\n${top || "لا توجد بيانات تفاعل بعد."}` : "لا توجد مجموعات مسجلة.";
-    return editPanelMessage(env,query,panelText("إحصائيات المجموعات",`إجمالي المجموعات: ${total}`,body),panelMarkup([]));
+    return editPanelMessage(env,query,panelText("إحصائيات المجموعات",`إجمالي المجموعات: ${total}`,body),markup([]));
   }
   if (section === "stats:users") {
     const total = await countUserProfiles(env, "bot");
@@ -768,7 +815,7 @@ async function renderPanel(env,query,section="home") {
     const top = rows.map((r,i)=>`${i+1}. ${r.entity_id} — ${Number(r.metric_value || 0)} رسالة`).join("\n");
     const blocked = (blockedRows.results || []).map(r=>`• ${r.first_name || (r.username ? "@"+r.username : r.user_id)} (${r.user_id})`).join("\n");
     const body = total ? `أفضل 10 مستخدمين تفاعلاً (رسائل الخاص):\n${top || "لا توجد بيانات تفاعل بعد."}` : "لا يوجد مستخدمون مسجلون.";
-    return editPanelMessage(env,query,panelText("إحصائيات المستخدمين",`إجمالي المستخدمين: ${total}`,body,[`المستخدمون الذين حظروا البوت: ${Number(blockedCount?.n || 0)}`,blocked || "لا توجد حالات حظر مسجلة."]),panelMarkup([]));
+    return editPanelMessage(env,query,panelText("إحصائيات المستخدمين",`إجمالي المستخدمين: ${total}`,body,[`المستخدمون الذين حظروا البوت: ${Number(blockedCount?.n || 0)}`,blocked || "لا توجد حالات حظر مسجلة."]),markup([]));
   }
   return renderPanel(env,query,"home");
 }
@@ -1296,6 +1343,7 @@ async function processGroupPanelCallback(env,query,data) {
 }
 
 async function handlePanelCallback(env,query,data) {
+  const markup = rows => panelMarkup(rows, panelParentForCallback(data));
   const actor=String(query?.from?.id||"");
   if(actor!==OWNER_ID && !(await hasPermission(env,actor,"dashboard.access"))) { await answerCallback(env,query.id,"غير مصرح لك."); return true; }
   const sectionToken = data.startsWith("panel:") ? data.slice(6).split(":")[0] : "";
@@ -1316,13 +1364,13 @@ async function handlePanelCallback(env,query,data) {
     return true;
   }
   if(data==="panel:home") { await renderPanel(env,query,"home"); return true; }
-  if(data.startsWith("panel:input:")) { const type=data.slice("panel:input:".length); if((type==="addadmin"||type==="removeadmin"||type==="role_target")&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"إدارة المشرفين والرتب متاحة للمالك الرئيسي فقط."); return true; } if(type==="clearmemory"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"users.erase"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية مسح ذاكرة المستخدمين."); return true; } if(type.startsWith("welcome_text")&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"instructions.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل رسائل الترحيب."); return true; } if(["subscription_text","subscription_channel","subscription_url"].includes(type)&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل إعدادات الاشتراك."); return true; } if(type==="bot_name"&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"تغيير هوية البوت متاح للمالك الرئيسي فقط."); return true; } if(type==="custom_command"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"commands.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الأوامر."); return true; } await setPanelPending(env,actor,{type:type==="custom_command"?"custom_command_name":type}); const prompts={bot_name:"أرسل الاسم الجديد للبوت.",welcome_text:"أرسل رسالة الترحيب العربية الجديدة. استخدم {name} لاسم المستخدم.",welcome_text_ar:"أرسل رسالة الترحيب العربية. استخدم {name} لاسم المستخدم.",welcome_text_en:"Send the English welcome message. Use {name} for the user name.",welcome_text_de:"Sende die deutsche Begrüßung. Verwende {name} für den Namen.",welcome_text_fr:"Envoyez le message d'accueil français. Utilisez {name} pour le nom.",welcome_text_es:"Envía el mensaje de bienvenida en español. Usa {name} para el nombre.",welcome_text_tr:"Türkçe karşılama mesajını gönder. İsim için {name} kullan.",welcome_text_pt:"Envie a mensagem de boas-vindas em português. Use {name} para o nome.",welcome_text_it:"Invia il messaggio di benvenuto in italiano. Usa {name} per il nome.",welcome_text_ru:"Отправьте приветствие на русском. Используйте {name} для имени.",welcome_text_zh:"发送中文欢迎消息。使用 {name} 表示用户姓名。",welcome_text_fa:"پیام خوشامد فارسی را ارسال کنید. از {name} برای نام استفاده کنید.",welcome_text_uk:"Надішліть українське привітання. Використовуйте {name} для імені.",welcome_text_ja:"日本語の歓迎メッセージを送信してください。名前には {name} を使用します。",welcome_text_hi:"हिंदी स्वागत संदेश भेजें। नाम के लिए {name} का उपयोग करें।",welcome_text_id:"Kirim pesan sambutan bahasa Indonesia. Gunakan {name} untuk nama.",addadmin:"أرسل ID أو username لإضافة الأدمن.",removeadmin:"أرسل ID أو username لإزالة الأدمن.",clearmemory:"أرسل ID أو username المستخدم لمسح ذاكرته.",role_target:"أرسل Telegram ID للمستخدم الذي تريد تعيين رتبة له.",custom_command:"أرسل اسم الأمر فقط دون /، وسأكمل معك بقية الخطوات.",subscription_text:"أرسل رسالة الاشتراك الإجباري.",subscription_channel:"أرسل @username أو ID القناة.",subscription_url:"أرسل رابط القناة."}; await editPanelMessage(env,query,prompts[type]||"أرسل القيمة المطلوبة.",panelMarkup([])); return true; }
-  if(data.startsWith("panel:broadcast:")) { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"broadcast.send"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية الإذاعة."); return true; } const target=data.slice("panel:broadcast:".length); const panelChat=query.message.chat.id, panelMessage=query.message.message_id; if(target==="cancel") { await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await clearPanelPending(env,actor); await editBroadcastMessage(env,query.message,panelText("تم إلغاء الإذاعة","لم يتم إرسال الإعلان."),{inline_keyboard:[]}); return true; } if(target==="confirm") { const row=await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).first(); if(!row) { await editPanelMessage(env,query,panelText("لا توجد إذاعة معلقة","لم يتم العثور على معاينة للإرسال."),panelMarkup([])); return true; } const preview=JSON.parse(row.state_value); await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await editBroadcastMessage(env,query.message,panelText("بدأت الإذاعة","المستهدف: جارٍ الحساب","تم تجهيز الإرسال.",["نجح: 0","فشل: 0"]),{inline_keyboard:[]}); const result=await broadcastSend(env,actor,preview.target,preview,async p=>editBroadcastMessage(env,query.message,panelText("جاري الإذاعة",`المستهدف: ${p.total}`,`تمت المعالجة: ${p.completed}/${p.total}`,[`نجح: ${p.sent}`,`فشل: ${p.failed}`]),{inline_keyboard:[]}).catch(()=>{})); await audit(env,actor,"broadcast",preview.target,"",JSON.stringify(result)); await editBroadcastMessage(env,query.message,panelText("انتهت الإذاعة",`المستهدف: ${result.total}`,`نجح: ${result.sent}`,[`فشل: ${result.failed}`]),{inline_keyboard:[]}); return true; } const prompt=await sendMessage(env,panelChat,panelText("إعداد الإعلان",`الجمهور: ${target==="private"?"الخاص":target==="groups"?"المجموعات":"الجميع"}`,"أرسل نص الإعلان أو صورة مع وصف اختياري. لإضافة أزرار روابط، أضف سطراً ---BUTTONS--- ثم كل زر في سطر بصيغة: اسم الزر: https://example.com. ستبقى لوحة الإذاعة الأصلية مفتوحة."),{reply_markup:{inline_keyboard:[[{text:"إلغاء",callback_data:"panel:broadcast:cancel"}]]}}); await setPanelPending(env,actor,{type:"broadcast",target,panel_chat_id:panelChat,panel_message_id:panelMessage,prompt_message_id:prompt?.message_id||null}); return true; }
+  if(data.startsWith("panel:input:")) { const type=data.slice("panel:input:".length); if((type==="addadmin"||type==="removeadmin"||type==="role_target")&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"إدارة المشرفين والرتب متاحة للمالك الرئيسي فقط."); return true; } if(type==="clearmemory"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"users.erase"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية مسح ذاكرة المستخدمين."); return true; } if(type.startsWith("welcome_text")&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"instructions.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل رسائل الترحيب."); return true; } if(["subscription_text","subscription_channel","subscription_url"].includes(type)&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل إعدادات الاشتراك."); return true; } if(type==="bot_name"&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"تغيير هوية البوت متاح للمالك الرئيسي فقط."); return true; } if(type==="custom_command"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"commands.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الأوامر."); return true; } await setPanelPending(env,actor,{type:type==="custom_command"?"custom_command_name":type}); const prompts={bot_name:"أرسل الاسم الجديد للبوت.",welcome_text:"أرسل رسالة الترحيب العربية الجديدة. استخدم {name} لاسم المستخدم.",welcome_text_ar:"أرسل رسالة الترحيب العربية. استخدم {name} لاسم المستخدم.",welcome_text_en:"Send the English welcome message. Use {name} for the user name.",welcome_text_de:"Sende die deutsche Begrüßung. Verwende {name} für den Namen.",welcome_text_fr:"Envoyez le message d'accueil français. Utilisez {name} pour le nom.",welcome_text_es:"Envía el mensaje de bienvenida en español. Usa {name} para el nombre.",welcome_text_tr:"Türkçe karşılama mesajını gönder. İsim için {name} kullan.",welcome_text_pt:"Envie a mensagem de boas-vindas em português. Use {name} para o nome.",welcome_text_it:"Invia il messaggio di benvenuto in italiano. Usa {name} per il nome.",welcome_text_ru:"Отправьте приветствие на русском. Используйте {name} для имени.",welcome_text_zh:"发送中文欢迎消息。使用 {name} 表示用户姓名。",welcome_text_fa:"پیام خوشامد فارسی را ارسال کنید. از {name} برای نام استفاده کنید.",welcome_text_uk:"Надішліть українське привітання. Використовуйте {name} для імені.",welcome_text_ja:"日本語の歓迎メッセージを送信してください。名前には {name} を使用します。",welcome_text_hi:"हिंदी स्वागत संदेश भेजें। नाम के लिए {name} का उपयोग करें।",welcome_text_id:"Kirim pesan sambutan bahasa Indonesia. Gunakan {name} untuk nama.",addadmin:"أرسل ID أو username لإضافة الأدمن.",removeadmin:"أرسل ID أو username لإزالة الأدمن.",clearmemory:"أرسل ID أو username المستخدم لمسح ذاكرته.",role_target:"أرسل Telegram ID للمستخدم الذي تريد تعيين رتبة له.",custom_command:"أرسل اسم الأمر فقط دون /، وسأكمل معك بقية الخطوات.",subscription_text:"أرسل رسالة الاشتراك الإجباري.",subscription_channel:"أرسل @username أو ID القناة.",subscription_url:"أرسل رابط القناة."}; await editPanelMessage(env,query,prompts[type]||"أرسل القيمة المطلوبة.",markup([])); return true; }
+  if(data.startsWith("panel:broadcast:")) { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"broadcast.send"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية الإذاعة."); return true; } const target=data.slice("panel:broadcast:".length); const panelChat=query.message.chat.id, panelMessage=query.message.message_id; if(target==="cancel") { await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await clearPanelPending(env,actor); await editBroadcastMessage(env,query.message,panelText("تم إلغاء الإذاعة","لم يتم إرسال الإعلان."),{inline_keyboard:[]}); return true; } if(target==="confirm") { const row=await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).first(); if(!row) { await editPanelMessage(env,query,panelText("لا توجد إذاعة معلقة","لم يتم العثور على معاينة للإرسال."),markup([])); return true; } const preview=JSON.parse(row.state_value); await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await editBroadcastMessage(env,query.message,panelText("بدأت الإذاعة","المستهدف: جارٍ الحساب","تم تجهيز الإرسال.",["نجح: 0","فشل: 0"]),{inline_keyboard:[]}); const result=await broadcastSend(env,actor,preview.target,preview,async p=>editBroadcastMessage(env,query.message,panelText("جاري الإذاعة",`المستهدف: ${p.total}`,`تمت المعالجة: ${p.completed}/${p.total}`,[`نجح: ${p.sent}`,`فشل: ${p.failed}`]),{inline_keyboard:[]}).catch(()=>{})); await audit(env,actor,"broadcast",preview.target,"",JSON.stringify(result)); await editBroadcastMessage(env,query.message,panelText("انتهت الإذاعة",`المستهدف: ${result.total}`,`نجح: ${result.sent}`,[`فشل: ${result.failed}`]),{inline_keyboard:[]}); return true; } const prompt=await sendMessage(env,panelChat,panelText("إعداد الإعلان",`الجمهور: ${target==="private"?"الخاص":target==="groups"?"المجموعات":"الجميع"}`,"أرسل نص الإعلان أو صورة مع وصف اختياري. لإضافة أزرار روابط، أضف سطراً ---BUTTONS--- ثم كل زر في سطر بصيغة: اسم الزر: https://example.com. ستبقى لوحة الإذاعة الأصلية مفتوحة."),{reply_markup:{inline_keyboard:[[{text:"إلغاء",callback_data:"panel:broadcast:cancel"}]]}}); await setPanelPending(env,actor,{type:"broadcast",target,panel_chat_id:panelChat,panel_message_id:panelMessage,prompt_message_id:prompt?.message_id||null}); return true; }
   if(data==="panel:ban:add" || data==="panel:ban:remove") {
     if(actor!==OWNER_ID && !(await hasPermission(env,actor,"users.ban"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الحظر."); return true; }
     const type=data.endsWith(":add")?"banuser":"unbanuser";
     await setPanelPending(env,actor,{type});
-    await editPanelMessage(env,query,type==="banuser"?panelText("حظر مستخدم","إدخال البيانات","أرسل ID أو username، ويمكن إرسال السبب في سطر ثانٍ." ,"مثال: 123456789\nإساءة استخدام") : panelText("فك الحظر","تحديد المستخدم","أرسل Telegram ID أو username للمستخدم."),panelMarkup([]));
+    await editPanelMessage(env,query,type==="banuser"?panelText("حظر مستخدم","إدخال البيانات","أرسل ID أو username، ويمكن إرسال السبب في سطر ثانٍ." ,"مثال: 123456789\nإساءة استخدام") : panelText("فك الحظر","تحديد المستخدم","أرسل Telegram ID أو username للمستخدم."),markup([]));
     return true;
   }
   if(data==="panel:emergency:toggle") {
@@ -1334,27 +1382,27 @@ async function handlePanelCallback(env,query,data) {
     return true;
   }
   if(data==="panel:memory:cancel") {
-    await editPanelMessage(env,query,panelText("تم الإلغاء","لم تُحذف الذاكرة."),panelMarkup([]));
+    await editPanelMessage(env,query,panelText("تم الإلغاء","لم تُحذف الذاكرة."),markup([]));
     return true;
   }
   if(data.startsWith("panel:memory:clear:")) {
     if(actor!==OWNER_ID && !(await hasPermission(env,actor,"users.erase"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية مسح ذاكرة المستخدمين."); return true; }
     const target=data.slice("panel:memory:clear:".length);
-    if(!/^\d+$/.test(target) || target===OWNER_ID) { await editPanelMessage(env,query,panelText("تعذر مسح الذاكرة","معرف المستخدم غير صالح أو محمي."),panelMarkup([])); return true; }
+    if(!/^\d+$/.test(target) || target===OWNER_ID) { await editPanelMessage(env,query,panelText("تعذر مسح الذاكرة","معرف المستخدم غير صالح أو محمي."),markup([])); return true; }
     await deleteNeonUserConversations(env,"bot",target);
     await deleteNeonUserLongTermMemories(env,"bot",target);
     await deleteLearningProfile(env,"bot",target);
     await env.DB.prepare("DELETE FROM system_learning_profiles WHERE system_scope='bot' AND user_id=?").bind(target).run();
     await audit(env,actor,"panel_clear_memory",target,"confirmed");
-    await editPanelMessage(env,query,panelText("اكتمل المسح","ذاكرة Bot","تم مسح محادثات المستخدم وذاكرته طويلة الأمد وتقدمه التعليمي.",[`المستخدم: ${target}`]),panelMarkup([]));
+    await editPanelMessage(env,query,panelText("اكتمل المسح","ذاكرة Bot","تم مسح محادثات المستخدم وذاكرته طويلة الأمد وتقدمه التعليمي.",[`المستخدم: ${target}`]),markup([]));
     return true;
   }
   if(data.startsWith("panel:role:manage:")) {
     if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة الرتب متاحة للمالك الرئيسي فقط."); return true; }
     const target=data.slice("panel:role:manage:".length);
-    if(!/^\d+$/.test(target) || target===OWNER_ID) { await editPanelMessage(env,query,panelText("تعذر إدارة المشرف","معرّف المستخدم غير صالح."),panelMarkup([])); return true; }
+    if(!/^\d+$/.test(target) || target===OWNER_ID) { await editPanelMessage(env,query,panelText("تعذر إدارة المشرف","معرّف المستخدم غير صالح."),markup([])); return true; }
     const current=await env.DB.prepare("SELECT role FROM system_admins WHERE system_scope='bot' AND user_id=?").bind(target).first();
-    if(!current) { await editPanelMessage(env,query,panelText("المشرف غير موجود",`المستخدم: ${target}`,"قد يكون قد حُذف بالفعل."),panelMarkup([[{text:"العودة للصلاحيات",callback_data:"panel:roles"}]])); return true; }
+    if(!current) { await editPanelMessage(env,query,panelText("المشرف غير موجود",`المستخدم: ${target}`,"قد يكون قد حُذف بالفعل."),markup([[{text:"العودة للصلاحيات",callback_data:"panel:roles"}]])); return true; }
     const roles=[["owner","مالك مفوّض"],["super_admin","مشرف عام"],["admin","مشرف"],["moderator","مشرف مجموعات"],["support","الدعم الفني"],["watcher","مراقب"]];
     const rows=roles.map(([role,label])=>[{text:`${role===current.role?"✓ ":""}${label}`,callback_data:`panel:role:set:${target}:${role}`}]);
     rows.push([{text:"إزالة المشرف",callback_data:`panel:role:removeask:${target}`}],[{text:"رجوع",callback_data:"panel:roles"}]);
@@ -1364,27 +1412,27 @@ async function handlePanelCallback(env,query,data) {
   if(data.startsWith("panel:role:removeask:")) {
     if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إزالة المشرف متاحة للمالك الرئيسي فقط."); return true; }
     const target=data.slice("panel:role:removeask:".length);
-    if(!/^\d+$/.test(target) || target===OWNER_ID) { await editPanelMessage(env,query,panelText("تعذر إزالة المشرف","معرّف المستخدم غير صالح أو محمي."),panelMarkup([[{text:"العودة للصلاحيات",callback_data:"panel:roles"}]])); return true; }
+    if(!/^\d+$/.test(target) || target===OWNER_ID) { await editPanelMessage(env,query,panelText("تعذر إزالة المشرف","معرّف المستخدم غير صالح أو محمي."),markup([[{text:"العودة للصلاحيات",callback_data:"panel:roles"}]])); return true; }
     await editPanelMessage(env,query,panelText("تأكيد إزالة المشرف",`المستخدم: ${target}`,"سيتم حذف صلاحيات Bot الإدارية لهذا المستخدم فقط."),{inline_keyboard:[[{text:"تأكيد الإزالة",callback_data:`panel:role:remove:${target}`}],[{text:"إلغاء",callback_data:`panel:role:manage:${target}`}]]});
     return true;
   }
   if(data.startsWith("panel:role:remove:")) {
     if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إزالة المشرف متاحة للمالك الرئيسي فقط."); return true; }
     const target=data.slice("panel:role:remove:".length);
-    if(!/^\d+$/.test(target) || target===OWNER_ID) { await editPanelMessage(env,query,panelText("تعذر إزالة المشرف","معرّف المستخدم غير صالح أو محمي."),panelMarkup([[{text:"العودة للصلاحيات",callback_data:"panel:roles"}]])); return true; }
+    if(!/^\d+$/.test(target) || target===OWNER_ID) { await editPanelMessage(env,query,panelText("تعذر إزالة المشرف","معرّف المستخدم غير صالح أو محمي."),markup([[{text:"العودة للصلاحيات",callback_data:"panel:roles"}]])); return true; }
     const result=await env.DB.prepare("DELETE FROM system_admins WHERE system_scope='bot' AND user_id=?").bind(target).run();
     await audit(env,actor,"panel_remove_admin",target);
-    await editPanelMessage(env,query,panelText("إزالة المشرف",Number(result.meta?.changes||0)?`تمت إزالة ${target} من مشرفي Bot.`:`لم يعد ${target} مشرفاً.`),panelMarkup([[{text:"العودة للصلاحيات",callback_data:"panel:roles"}]]));
+    await editPanelMessage(env,query,panelText("إزالة المشرف",Number(result.meta?.changes||0)?`تمت إزالة ${target} من مشرفي Bot.`:`لم يعد ${target} مشرفاً.`),markup([[{text:"العودة للصلاحيات",callback_data:"panel:roles"}]]));
     return true;
   }
   if(data.startsWith("panel:role:set:")) {
     if(actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"تغيير رتب المشرفين متاح للمالك الرئيسي فقط."); return true; }
     const [, , , target, role]=data.split(":");
-    if(!/^\d+$/.test(target||"") || target===OWNER_ID || !RBAC_ASSIGNABLE_ROLES[role]) { await editPanelMessage(env,query,panelText("تعذر تغيير الرتبة","المستخدم أو الرتبة غير صالحين."),panelMarkup([])); return true; }
+    if(!/^\d+$/.test(target||"") || target===OWNER_ID || !RBAC_ASSIGNABLE_ROLES[role]) { await editPanelMessage(env,query,panelText("تعذر تغيير الرتبة","المستخدم أو الرتبة غير صالحين."),markup([])); return true; }
     const perms=rolePermissions(role);
     await env.DB.prepare("INSERT INTO system_admins(system_scope,user_id,role,permissions_json,added_by) VALUES('bot',?,?,?,?) ON CONFLICT(system_scope,user_id) DO UPDATE SET role=excluded.role,permissions_json=excluded.permissions_json,added_by=excluded.added_by").bind(target,role,JSON.stringify(perms),actor).run();
     await audit(env,actor,"panel_set_admin_role",target,"",role);
-    await editPanelMessage(env,query,panelText("تم تحديث الرتبة",`المستخدم: ${target}`,`الرتبة الجديدة: ${role}`),panelMarkup([[{text:"العودة للصلاحيات",callback_data:"panel:roles"}]]));
+    await editPanelMessage(env,query,panelText("تم تحديث الرتبة",`المستخدم: ${target}`,`الرتبة الجديدة: ${role}`),markup([[{text:"العودة للصلاحيات",callback_data:"panel:roles"}]]));
     return true;
   }
   if(data==="panel:alerts:toggle") {
@@ -1405,7 +1453,7 @@ async function handlePanelCallback(env,query,data) {
     if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"commands.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الأوامر."); return true; }
     const name=data.slice("panel:content:toggle:".length);
     const row=await env.DB.prepare("SELECT enabled FROM system_custom_commands WHERE system_scope='bot' AND command_name=?").bind(name).first();
-    if(!row) { await editPanelMessage(env,query,panelText("الأمر غير موجود","ربما حُذف من قبل."),panelMarkup([])); return true; }
+    if(!row) { await editPanelMessage(env,query,panelText("الأمر غير موجود","ربما حُذف من قبل."),markup([])); return true; }
     await env.DB.prepare("UPDATE system_custom_commands SET enabled=CASE WHEN enabled=1 THEN 0 ELSE 1 END,updated_at=CURRENT_TIMESTAMP WHERE system_scope='bot' AND command_name=?").bind(name).run();
     await audit(env,actor,"custom_command_toggle",name);
     await renderPanel(env,query,"content"); return true;
@@ -1413,7 +1461,7 @@ async function handlePanelCallback(env,query,data) {
   if(data.startsWith("panel:content:deleteask:")) {
     if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"commands.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الأوامر."); return true; }
     const name=data.slice("panel:content:deleteask:".length);
-    await editPanelMessage(env,query,panelText("تأكيد حذف الأمر",`/${name}`,"سيتم حذف تعريف الأمر المخصص من نظام Bot."),panelMarkup([[{text:"تأكيد الحذف",callback_data:`panel:content:delete:${name}`}],[{text:"تراجع",callback_data:"panel:content"}]])); return true;
+    await editPanelMessage(env,query,panelText("تأكيد حذف الأمر",`/${name}`,"سيتم حذف تعريف الأمر المخصص من نظام Bot."),markup([[{text:"تأكيد الحذف",callback_data:`panel:content:delete:${name}`}],[{text:"تراجع",callback_data:"panel:content"}]])); return true;
   }
   if(data.startsWith("panel:content:delete:")) {
     if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"commands.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الأوامر."); return true; }
@@ -1424,7 +1472,7 @@ async function handlePanelCallback(env,query,data) {
   }
   if(data==="panel:backup:restorehelp") {
     if(actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"استعادة النسخ متاحة للمالك الرئيسي فقط."); return true; }
-    await editPanelMessage(env,query,panelText("استعادة نسخة احتياطية","المالك الرئيسي فقط","أرسل ملف JSON الاحتياطي إلى محادثة البوت، واكتب /restore في تعليق الملف.","سيتم التحقق من النطاق والخدمات الخارجية قبل بدء الاستعادة. لا تستخدم نسخة غير مكتملة أو من نظام آخر."),panelMarkup([]));
+    await editPanelMessage(env,query,panelText("استعادة نسخة احتياطية","المالك الرئيسي فقط","أرسل ملف JSON الاحتياطي إلى محادثة البوت، واكتب /restore في تعليق الملف.","سيتم التحقق من النطاق والخدمات الخارجية قبل بدء الاستعادة. لا تستخدم نسخة غير مكتملة أو من نظام آخر."),markup([]));
     return true;
   }
   if(data==="panel:backup:create") {
@@ -1432,10 +1480,10 @@ async function handlePanelCallback(env,query,data) {
     try {
       await sendBackup(env,query.message.chat.id);
       await audit(env,actor,"backup_create","","","manual Telegram backup");
-      await editPanelMessage(env,query,panelText("اكتملت النسخة","النسخ الاحتياطية","تم إنشاء النسخة وإرسال ملف JSON إلى هذه المحادثة."),panelMarkup([]));
+      await editPanelMessage(env,query,panelText("اكتملت النسخة","النسخ الاحتياطية","تم إنشاء النسخة وإرسال ملف JSON إلى هذه المحادثة."),markup([]));
     } catch(error) {
       await logError(env,"backup_create",error,`actor=${actor}`);
-      await editPanelMessage(env,query,panelText("تعذر إنشاء النسخة","النسخ الاحتياطية",safeString(error?.message||error,500)),panelMarkup([]));
+      await editPanelMessage(env,query,panelText("تعذر إنشاء النسخة","النسخ الاحتياطية",safeString(error?.message||error,500)),markup([]));
     }
     return true;
   }
@@ -1464,26 +1512,26 @@ async function handlePanelCallback(env,query,data) {
     if(actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"تغيير Cron متاح للمالك الرئيسي فقط."); return true; }
     const key=data.split(":").pop(); const map={minute:"* * * * *",five:"*/5 * * * *",fifteen:"*/15 * * * *",hour:"0 * * * *",daily:"0 0 * * *"};
     if(!map[key]) return true;
-    await editPanelMessage(env,query,panelText("تأكيد تغيير Cron",map[key],"سيتم استبدال جميع جداول Cron الحالية بهذا الجدول. الأوقات بتوقيت UTC، وقد يستغرق انتشار التغيير عدة دقائق."),panelMarkup([[{text:"تأكيد التطبيق",callback_data:`panel:cron:apply:${key}`}],[{text:"إلغاء",callback_data:"panel:scheduled"}]])); return true;
+    await editPanelMessage(env,query,panelText("تأكيد تغيير Cron",map[key],"سيتم استبدال جميع جداول Cron الحالية بهذا الجدول. الأوقات بتوقيت UTC، وقد يستغرق انتشار التغيير عدة دقائق."),markup([[{text:"تأكيد التطبيق",callback_data:`panel:cron:apply:${key}`}],[{text:"إلغاء",callback_data:"panel:scheduled"}]])); return true;
   }
   if(data.startsWith("panel:cron:apply:")) {
     if(actor!==OWNER_ID) return true;
     const key=data.split(":").pop(); const map={minute:"* * * * *",five:"*/5 * * * *",fifteen:"*/15 * * * *",hour:"0 * * * *",daily:"0 0 * * *"};
     if(!map[key]) return true;
-    try { const result=await updateWorkerSchedules(env,[map[key]]); await audit(env,actor,"cloudflare_cron_update","", "",map[key]); await editPanelMessage(env,query,panelText("تم تحديث Cron",map[key],`أكدت Cloudflare حفظ ${result.schedules?.length||0} جدول.`),panelMarkup([[{text:"عرض الجداول",callback_data:"panel:scheduled"}]])); }
-    catch(error) { await logError(env,"cloudflare_cron_update",error,`actor=${actor}`); await editPanelMessage(env,query,panelText("فشل تحديث Cron","لم يتغير الجدول",safeString(error.message,400)),panelMarkup([[{text:"رجوع",callback_data:"panel:scheduled"}]])); } return true;
+    try { const result=await updateWorkerSchedules(env,[map[key]]); await audit(env,actor,"cloudflare_cron_update","", "",map[key]); await editPanelMessage(env,query,panelText("تم تحديث Cron",map[key],`أكدت Cloudflare حفظ ${result.schedules?.length||0} جدول.`),markup([[{text:"عرض الجداول",callback_data:"panel:scheduled"}]])); }
+    catch(error) { await logError(env,"cloudflare_cron_update",error,`actor=${actor}`); await editPanelMessage(env,query,panelText("فشل تحديث Cron","لم يتغير الجدول",safeString(error.message,400)),markup([[{text:"رجوع",callback_data:"panel:scheduled"}]])); } return true;
   }
   if(data.startsWith("panel:rollback:confirm:")) {
     if(actor!==OWNER_ID) return true;
     const version=data.slice("panel:rollback:confirm:".length);
     if(!/^[0-9a-f-]{36}$/i.test(version)) return true;
-    await editPanelMessage(env,query,panelText("تأكيد التراجع",version,"سيتم تحويل 100% من حركة Worker إلى هذا الإصدار. هذا لا يعيد تغييرات D1 أو الخدمات الخارجية."),panelMarkup([[{text:"تأكيد التراجع",callback_data:`panel:rollback:apply:${version}`}],[{text:"إلغاء",callback_data:"panel:versions"}]])); return true;
+    await editPanelMessage(env,query,panelText("تأكيد التراجع",version,"سيتم تحويل 100% من حركة Worker إلى هذا الإصدار. هذا لا يعيد تغييرات D1 أو الخدمات الخارجية."),markup([[{text:"تأكيد التراجع",callback_data:`panel:rollback:apply:${version}`}],[{text:"إلغاء",callback_data:"panel:versions"}]])); return true;
   }
   if(data.startsWith("panel:rollback:apply:")) {
     if(actor!==OWNER_ID) return true;
     const version=data.slice("panel:rollback:apply:".length);
-    try { const result=await rollbackWorkerVersion(env,version); await audit(env,actor,"cloudflare_rollback",version,"",result.id||""); await editPanelMessage(env,query,panelText("تم طلب التراجع",version,`Deployment: ${result.id||"تم إنشاؤه"}. قد يستغرق الانتشار عدة دقائق.`),panelMarkup([[{text:"عرض الإصدارات",callback_data:"panel:versions"}]])); }
-    catch(error) { await logError(env,"cloudflare_rollback",error,`actor=${actor}`); await editPanelMessage(env,query,panelText("فشل التراجع","لم يتغير الإصدار",safeString(error.message,400)),panelMarkup([[{text:"رجوع",callback_data:"panel:versions"}]])); } return true;
+    try { const result=await rollbackWorkerVersion(env,version); await audit(env,actor,"cloudflare_rollback",version,"",result.id||""); await editPanelMessage(env,query,panelText("تم طلب التراجع",version,`Deployment: ${result.id||"تم إنشاؤه"}. قد يستغرق الانتشار عدة دقائق.`),markup([[{text:"عرض الإصدارات",callback_data:"panel:versions"}]])); }
+    catch(error) { await logError(env,"cloudflare_rollback",error,`actor=${actor}`); await editPanelMessage(env,query,panelText("فشل التراجع","لم يتغير الإصدار",safeString(error.message,400)),markup([[{text:"رجوع",callback_data:"panel:versions"}]])); } return true;
   }
   if(data.startsWith("panel:")) { await renderPanel(env,query,data.slice("panel:".length)); return true; }
   return false;
@@ -1588,12 +1636,7 @@ async function handleCallback(env, query) {
     }
     await answerCallback(env,query.id);
     const userId=String(actorId);
-    const edit=async value=>editBotPanel(env,chatId,message.message_id,value,{inline_keyboard:[
-      [{text:"ذاكرتي",callback_data:"user:panel:memory"},{text:"أكمل من حيث توقفت",callback_data:"user:panel:continue"}],
-      [{text:"إعداداتي",callback_data:"user:panel:settings"}],
-      [{text:"تغيير أسلوب الرد",callback_data:"user:setting:style"}],
-      [{text:"العودة",callback_data:"user:panel:home"}]
-    ]});
+    const edit=async (value, back="user:panel:home", extraRows=[])=>editBotPanel(env,chatId,message.message_id,value,{inline_keyboard:[...extraRows,[{text:back==="user:panel:settings"?"العودة للإعدادات":"العودة للقائمة السابقة",callback_data:back}]]});
     if(data==="user:panel:home") {
       const isAdmin=userId===OWNER_ID || !!(await getAdmin(env,userId));
       return editBotPanel(env,chatId,message.message_id,localizedBotWelcome(query.from,await getSetting(env,`welcome_text_${String(query.from?.language_code||"ar").split("-")[0]}`,"")),botWelcomeKeyboard(isAdmin,query.from));
@@ -1613,7 +1656,7 @@ async function handleCallback(env, query) {
       const result=await getUserSettings(env,"bot",userId);
       const settings=Array.isArray(result)?(result[0]?.settings||{}):(result?.settings||{});
       const style=settings.response_style==="detailed"?"مفصل":"مختصر";
-      return edit(panelText("إعداداتي","تفضيلات حسابك",`أسلوب الرد: ${style}`,["تُحفظ هذه التفضيلات لحسابك في DAKI Bot فقط."]));
+      return edit(panelText("إعداداتي","تفضيلات حسابك",`أسلوب الرد: ${style}`,["تُحفظ هذه التفضيلات لحسابك في DAKI Bot فقط."]),"user:panel:home",[[{text:"تغيير أسلوب الرد",callback_data:"user:setting:style"}]]);
     }
     if(data==="user:setting:style") {
       const result=await getUserSettings(env,"bot",userId);
@@ -1621,7 +1664,7 @@ async function handleCallback(env, query) {
       settings.response_style=settings.response_style==="detailed"?"concise":"detailed";
       await saveUserSettings(env,"bot",userId,settings);
       const style=settings.response_style==="detailed"?"مفصل":"مختصر";
-      return edit(panelText("إعداداتي","تم حفظ التفضيل",`أسلوب الرد: ${style}`));
+      return edit(panelText("إعداداتي","تم حفظ التفضيل",`أسلوب الرد: ${style}`),"user:panel:home",[[{text:"تغيير أسلوب الرد",callback_data:"user:setting:style"}]]);
     }
   }
   if(data.startsWith("user:memory:")) {
