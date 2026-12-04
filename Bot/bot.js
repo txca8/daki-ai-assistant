@@ -373,7 +373,7 @@ const scope = business ? "business" : "bot";
 const userPreferences = await loadSystemUserSettings(env, scope, userId);
 
 const [history, config, instructions, botProfile, botInstructions] = await Promise.all([
-  loadHistory(env, conversationId),
+  loadHistory(env, conversationId, HISTORY_LIMIT, userId),
   loadSystemConfig(env, scope),
   loadSystemInstructions(env, scope),
   business ? Promise.resolve(null) : loadBotProfile(env),
