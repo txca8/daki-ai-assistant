@@ -2,7 +2,7 @@ import { getScopedConfigValue } from "../shared/system-settings.js";
 
 // Dedicated message-processing module. Dependencies are injected by its owning system.
 export function createMessageHandler(deps) {
-  const { OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, incrementUsageCounter, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, notifyNewUser, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate } = deps;
+  const { OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, incrementUsageCounter, notifyBotAIOutage, releaseBotAIOutageNotification, markBotAIRecovered, botOutageReply, isBotProviderOutage, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, notifyNewUser, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate } = deps;
   return async function handleMessage(env, msg, business) {
   if (!msg?.chat || !msg?.from) return;
   const actorId = getUserId(msg.from);
@@ -374,8 +374,23 @@ if (business) {
   if (!(await claimStoredMessage(env, conversation, msg.message_id))) return;
   // Usage data belongs to Supabase. The RPC updates the scoped counter and
   // appends its dated event atomically; D1 remains the operational control plane.
-  await incrementUsageCounter(env, activeScope, isGroup ? "group" : "user",
-    isGroup ? String(chatId) : actorId, isGroup ? "group_message" : "private_message", 1);
+  if (business) {
+    // Preserve the existing Business usage-accounting behavior unchanged.
+    await incrementUsageCounter(env, activeScope, isGroup ? "group" : "user",
+      isGroup ? String(chatId) : actorId, isGroup ? "group_message" : "private_message", 1);
+  } else {
+    // Bot usage accounting is best-effort: an RPC failure must never block AI.
+    try {
+      if (typeof incrementUsageCounter !== "function") {
+        throw new Error("incrementUsageCounter dependency is not configured");
+      }
+      await incrementUsageCounter(env, "bot", isGroup ? "group" : "user",
+        isGroup ? String(chatId) : actorId, isGroup ? "group_message" : "private_message", 1);
+    } catch (usageError) {
+      try { await logError(env, "USAGE_COUNTER", usageError, `scope=bot, user=${actorId}, chat=${chatId}`); }
+      catch (loggingError) { console.error("Usage counter logging failed:", loggingError?.message || loggingError); }
+    }
+  }
   try {
     const typingDelay = business ? Math.max(0, Math.min(8, Number(scopedReplyConfig.typing_delay || 0) || 0)) : 0;
     if (typingDelay > 0) {
@@ -423,11 +438,44 @@ if (business) {
       }
     }
     if (business) await markBusinessMessageRead(env,msg,scopedReplyConfig);
+    else if (typeof markBotAIRecovered === "function") {
+      try { await markBotAIRecovered(env, sendMessage); }
+      catch (recoveryError) {
+        try { await logError(env, "BOT_AI_RECOVERY_REPORT", recoveryError, `user=${actorId}, chat=${chatId}`); }
+        catch (_) { console.error("Bot AI recovery reporting failed:", recoveryError?.message || recoveryError); }
+      }
+    }
   } catch (e) {
-    await logError(env, "AI_REPLY", e, `user=${actorId}, chat=${chatId}`);
-    await sendMessage(env, chatId,
-      `تعذر على DAKI إكمال هذه الرسالة بعد عدة محاولات. تم تسجيل الخطأ تقنياً. حاول مجدداً بعد قليل.`,
-      replyOptions(msg, business));
+    if (business) {
+      // Preserve the existing Telegram Business failure behavior exactly.
+      await logError(env, "AI_REPLY", e, `user=${actorId}, chat=${chatId}`);
+      await sendMessage(env, chatId,
+        `تعذر على DAKI إكمال هذه الرسالة بعد عدة محاولات. تم تسجيل الخطأ تقنياً. حاول مجدداً بعد قليل.`,
+        replyOptions(msg, business));
+    } else {
+      try { await logError(env, "AI_REPLY", e, `user=${actorId}, chat=${chatId}`); }
+      catch (loggingError) { console.error("AI error logging failed:", loggingError?.message || loggingError); }
+      if (typeof isBotProviderOutage === "function" && isBotProviderOutage(e)) {
+      try {
+        const result = await notifyBotAIOutage(env, actorId, sendMessage);
+        if (result?.notifyUser) {
+          try {
+            await sendMessage(env, chatId, botOutageReply.text,
+              { ...replyOptions(msg, false), reply_markup: botOutageReply.reply_markup });
+          } catch (deliveryError) {
+            try { await releaseBotAIOutageNotification(env, result.outageId, actorId); }
+            catch (releaseError) { console.error("Bot outage notification release failed:", releaseError?.message || releaseError); }
+            throw deliveryError;
+          }
+        }
+      } catch (outageError) {
+        try { await logError(env, "BOT_AI_OUTAGE", outageError, `user=${actorId}, chat=${chatId}`); }
+        catch (_) { console.error("Bot AI outage handling failed:", outageError?.message || outageError); }
+      }
+      } else {
+        await sendMessage(env, chatId, "✿︙عذراً، تعذّر إكمال طلبك حالياً.", replyOptions(msg, false));
+      }
+    }
   }
 }
 }
