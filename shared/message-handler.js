@@ -2,8 +2,8 @@ import { getScopedConfigValue } from "../shared/system-settings.js";
 
 // Dedicated message-processing module. Dependencies are injected by its owning system.
 export function createMessageHandler(deps) {
-  const { OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, incrementUsageCounter, notifyBotAIOutage, releaseBotAIOutageNotification, markBotAIRecovered, botOutageReply, isBotProviderOutage, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, notifyNewUser, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate } = deps;
-  return async function handleMessage(env, msg, business) {
+  const { processHeartMessage, OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, incrementUsageCounter, notifyBotAIOutage, releaseBotAIOutageNotification, markBotAIRecovered, botOutageReply, isBotProviderOutage, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, notifyNewUser, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate } = deps;
+  return async function handleMessage(env, msg, business, trace = null) {
   if (!msg?.chat || !msg?.from) return;
   const actorId = getUserId(msg.from);
   const chatId = msg.chat.id;
@@ -137,6 +137,37 @@ export function createMessageHandler(deps) {
     return;
   }
 
+  // Apply Bot security checks before Heart Layer observes or stores any text.
+  // This intentionally precedes the traditional group-addressing gate below:
+  // Heart Layer must see ordinary conversation, but never banned/muted/blocked input.
+  if (!business && isGroup) {
+    if (actorId !== OWNER_ID && await isSystemBanned(env, "bot", actorId)) return;
+    if (actorId !== OWNER_ID) {
+      const [groupBan, globallyBlocked] = await Promise.all([
+        env.DB.prepare("SELECT user_id FROM system_group_bans WHERE system_scope='bot' AND chat_id=? AND user_id=?")
+          .bind(String(chatId), String(actorId)).first(),
+        env.DB.prepare("SELECT user_id FROM system_blocked_users WHERE system_scope='bot' AND user_id=? AND is_blocked=1")
+          .bind(String(actorId)).first()
+      ]);
+      if (groupBan || globallyBlocked) return;
+    }
+    if (await isSystemContentBlocked(env, "bot", messageText, groupConfig)) return;
+    const heartMute = await env.DB.prepare(
+      "SELECT until_ts FROM system_mutes WHERE system_scope='bot' AND user_id=? AND chat_id=?"
+    ).bind(String(actorId), String(chatId)).first();
+    if (heartMute && Number(heartMute.until_ts) > nowTs()) return;
+    if (heartMute) await env.DB.prepare(
+      "DELETE FROM system_mutes WHERE system_scope='bot' AND user_id=? AND chat_id=?"
+    ).bind(String(actorId), String(chatId)).run();
+  }
+
+  // Heart Layer runs after flood/link/content/ban/mute checks, but before the
+  // normal mention/reply gate so it can understand unaddressed group discussion.
+  if (!business && isGroup && scopedReplyConfig.ai_enabled !== "0" && typeof processHeartMessage === "function") {
+    try { await processHeartMessage(env,msg,{ groupConfig, botUsername:BOT_USERNAME, sendMessage, trace }); }
+    catch(error) { console.warn("DAKI_HEART_LAYER_HOOK_FAILED", safeString(error?.message||error,180)); }
+  }
+
   const command = parseCommand(messageText, BOT_USERNAME);
   // Legacy slash commands are retired. Only /start in a private Bot chat is
   // retained to display the welcome message; group slash commands are ignored.
@@ -172,7 +203,7 @@ export function createMessageHandler(deps) {
   }
   // Gate ordinary group text before the AI handoff classifier; slash commands remain available.
   if (isGroup && !command && !(await isGroupAllowed(env,chatId,messageText,msg.reply_to_message,business))) return;
-  if (actorId !== OWNER_ID && await isSystemBanned(env,activeScope,actorId)) return;
+  if ((business || !isGroup) && actorId !== OWNER_ID && await isSystemBanned(env,activeScope,actorId)) return;
   const stateKey = handoffStateKey(msg, actorId, business);
   const userPauseKey = assistantPauseStateKey(msg, actorId, business);
   const userPause = await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope=? AND state_key=?").bind(activeScope,userPauseKey).first();
@@ -339,12 +370,14 @@ if (business) {
     return;
   }
 
-  if (await isSystemContentBlocked(env, activeScope, messageText, isGroup ? groupConfig : null)) return;
-  const mute = await env.DB.prepare("SELECT until_ts FROM system_mutes WHERE system_scope=? AND user_id=? AND chat_id=?")
-    .bind(activeScope,actorId,String(chatId)).first();
-  if (mute && Number(mute.until_ts) > nowTs()) return;
-  if (mute) await env.DB.prepare("DELETE FROM system_mutes WHERE system_scope=? AND user_id=? AND chat_id=?")
-    .bind(activeScope,actorId,String(chatId)).run();
+  if (business || !isGroup) {
+    if (await isSystemContentBlocked(env, activeScope, messageText, isGroup ? groupConfig : null)) return;
+    const mute = await env.DB.prepare("SELECT until_ts FROM system_mutes WHERE system_scope=? AND user_id=? AND chat_id=?")
+      .bind(activeScope,actorId,String(chatId)).first();
+    if (mute && Number(mute.until_ts) > nowTs()) return;
+    if (mute) await env.DB.prepare("DELETE FROM system_mutes WHERE system_scope=? AND user_id=? AND chat_id=?")
+      .bind(activeScope,actorId,String(chatId)).run();
+  }
   if (isGroup) {
     const scopedConfig = await loadSystemConfig(env, business ? "business" : "bot");
     if (business && scopedConfig.group_auto_reply !== "1") return;
@@ -369,9 +402,12 @@ if (business) {
     }
   }
 
+  const preparationStarted = trace && !business ? performance.now() : 0;
+  if (trace && !business) trace.currentStage = "message_preparation";
   const key = conversationKey(chatId, connectionId, actorId, business);
   const conversation = await getConversation(env, key, chatId, actorId, connectionId, msg.chat.type);
   if (!(await claimStoredMessage(env, conversation, msg.message_id))) return;
+  if (trace && !business) trace.stages.message_preparation_ms = Number((performance.now() - preparationStarted).toFixed(2));
   // Usage data belongs to Supabase. The RPC updates the scoped counter and
   // appends its dated event atomically; D1 remains the operational control plane.
   if (business) {
@@ -416,13 +452,15 @@ if (business) {
     }
     let parsed;
     try {
-      parsed = await aiReply(env, conversation.id, actorId, messageText, business, (!business && isGroup) ? chatId : null, msg.message_id);
+      parsed = await aiReply(env, conversation.id, actorId, messageText, business, (!business && isGroup) ? chatId : null, msg.message_id, business ? null : trace);
     } finally {
       if (botTypingTimer !== null) clearInterval(botTypingTimer);
     }
     const answer = String(parsed.reply || "").trim();
     const parts = splitAnswerCoherently(answer, 2800);
     if (!parts.length) throw new Error("DAKI returned an empty answer");
+    const deliveryStarted = trace && !business ? performance.now() : 0;
+    if (trace && !business) trace.currentStage = "telegram_delivery";
     for (let i = 0; i < parts.length; i++) {
       if (i > 0) await new Promise(resolve => setTimeout(resolve, 1100));
       try {
@@ -437,6 +475,8 @@ if (business) {
         }
       }
     }
+    if (trace && !business) trace.stages.telegram_delivery_ms = Number((performance.now() - deliveryStarted).toFixed(2));
+    if (trace && !business) { trace.status = "success"; trace.currentStage = "completed"; }
     if (business) await markBusinessMessageRead(env,msg,scopedReplyConfig);
     else if (typeof markBotAIRecovered === "function") {
       try { await markBotAIRecovered(env, sendMessage); }
@@ -446,6 +486,12 @@ if (business) {
       }
     }
   } catch (e) {
+    if (trace && !business) {
+      trace.status = "failed";
+      trace.failedStage = String(trace.currentStage || "message_processing").slice(0,80);
+      trace.errorType = String(e?.name || e?.category || "Error").slice(0,80);
+      trace.errorCode = Number(e?.status || e?.statusCode || 0) > 0 ? String(Number(e.status || e.statusCode)) : String(e?.code || e?.category || "UNCLASSIFIED").slice(0,80);
+    }
     if (business) {
       // Preserve the existing Telegram Business failure behavior exactly.
       await logError(env, "AI_REPLY", e, `user=${actorId}, chat=${chatId}`);
