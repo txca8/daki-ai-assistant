@@ -14,6 +14,7 @@ import { rememberLongTermFact, forgetLongTermFact, listLongTermMemories } from "
 import { getScopedTigrisObject, putScopedTigrisObject, deleteScopedTigrisObject } from "./storage/tigris.js";
 import { upsertFileMetadata, deleteFileMetadata, purgeExpiredSupabaseUsageEvents, listExpiredFileMetadata } from "./database/supabase.js";
 import { purgeExpiredD1OperationalData } from "./database/d1.js";
+import { createBotTrace, persistBotTrace, endTraceStage, failBotTrace } from "./Bot/trace-journal.js";
 
 // Root entry point: webhook validation and routing only.
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -439,20 +440,24 @@ export default {
 
     if (secretDifference !== 0) return json({ ok: false, error: "Invalid Telegram webhook secret" }, 403);
 
-    const trace = env?.DAKI_CPU_DIAGNOSTICS === "1"
+    let trace = env?.DAKI_CPU_DIAGNOSTICS === "1"
       ? { enabled: true, stages: {}, startedAt: performance.now() }
       : null;
 
     let rawUpdate;
-    const bodyReadStarted = trace ? performance.now() : 0;
+    const requestStartedAt = Date.now();
+    const bodyReadStarted = performance.now();
+    let bodyReadMs = 0;
     try {
       rawUpdate = await request.text();
     } catch (_) {
       return new Response("Invalid JSON", { status: 400 });
     }
-    if (trace) trace.stages.webhook_body_read_wall_ms = Number((performance.now() - bodyReadStarted).toFixed(2));
+    bodyReadMs = Number((performance.now() - bodyReadStarted).toFixed(2));
+    if (trace) trace.stages.webhook_body_read_wall_ms = bodyReadMs;
 
     let update;
+    const parseStarted = performance.now();
     try {
       // Parse once, then pass this object to the selected module.
       update = JSON.parse(rawUpdate);
@@ -470,18 +475,36 @@ export default {
       || callbackData.startsWith("business:user:");
     const isBusinessUpdate = Boolean(update.business_message || update.edited_business_message || isBusinessCallback);
     const isBotUpdate = Boolean(update.message || update.edited_message || update.callback_query || update.inline_query || update.channel_post || update.edited_channel_post || update.chat_member || update.my_chat_member);
+    const journalTrace = isBotUpdate && !isBusinessUpdate ? createBotTrace(update, requestStartedAt) : null;
+    if (journalTrace) {
+      if (!trace) trace = { enabled: false, stages: {}, startedAt: performance.now() };
+      trace.journalTrace = journalTrace;
+      journalTrace.stages.webhook_body_read_ms = bodyReadMs;
+      journalTrace.stages.update_parse_ms = Number((performance.now() - parseStarted).toFixed(2));
+      journalTrace.currentStage = "system_routing";
+    }
 
     let response;
+    const routeStarted = performance.now();
     if (isBusinessUpdate) {
       response = await BusinessWorker.fetch(request, env, ctx, update, trace);
     } else if (isBotUpdate) {
-      response = await BotWorker.fetch(request, env, ctx, update, trace);
+      if (journalTrace) journalTrace.stages.system_routing_ms = Number((performance.now() - routeStarted).toFixed(2));
+      try {
+        response = await BotWorker.fetch(request, env, ctx, update, trace);
+        if (response?.status >= 500 && journalTrace.status !== "failed") failBotTrace(journalTrace, "bot_worker_response", new Error(`HTTP_${response.status}`));
+      } catch (error) {
+        failBotTrace(journalTrace, journalTrace.currentStage || "bot_worker", error);
+        throw error;
+      } finally {
+        await persistBotTrace(env, journalTrace);
+      }
     } else {
       // Ignore unsupported update types without invoking either system's business logic.
       response = new Response("OK", { status: 200 });
     }
 
-    if (trace) {
+    if (trace && env?.DAKI_CPU_DIAGNOSTICS === "1") {
       trace.stages.webhook_total_wall_ms = Number((performance.now() - trace.startedAt).toFixed(2));
       console.log("DAKI_CPU_TRACE", JSON.stringify(trace.stages));
     }
