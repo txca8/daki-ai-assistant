@@ -164,8 +164,10 @@ export function createMessageHandler(deps) {
   // Heart Layer runs after flood/link/content/ban/mute checks, but before the
   // normal mention/reply gate so it can understand unaddressed group discussion.
   if (!business && isGroup && scopedReplyConfig.ai_enabled !== "0" && typeof processHeartMessage === "function") {
-    try { await processHeartMessage(env,msg,{ groupConfig, botUsername:BOT_USERNAME, sendMessage, trace }); }
-    catch(error) { console.warn("DAKI_HEART_LAYER_HOOK_FAILED", safeString(error?.message||error,180)); }
+    try {
+      const heartResult = await processHeartMessage(env,msg,{ groupConfig, botUsername:BOT_USERNAME, sendMessage, trace });
+      if (heartResult?.handled) return;
+    } catch(error) { console.warn("DAKI_HEART_LAYER_HOOK_FAILED", safeString(error?.message||error,180)); }
   }
 
   const command = parseCommand(messageText, BOT_USERNAME);
