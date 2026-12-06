@@ -111,6 +111,18 @@ export async function listCustomEmojiPacks(env) {
   return rows.results || [];
 }
 
+
+export async function listCustomEmojisInPack(env, setName, limit = 12, offset = 0) {
+  const safeLimit = Math.max(1, Math.min(24, Number(limit) || 12));
+  const safeOffset = Math.max(0, Number(offset) || 0);
+  const rows = await env.DB.prepare(`SELECT emoji_id,set_name,emoji,keywords,is_favorite
+    FROM system_bot_custom_emojis WHERE set_name=? ORDER BY added_at,emoji_id LIMIT ? OFFSET ?`)
+    .bind(String(setName), safeLimit, safeOffset).all();
+  const count = await env.DB.prepare(`SELECT COUNT(*) AS total FROM system_bot_custom_emojis WHERE set_name=?`)
+    .bind(String(setName)).first();
+  return { items: rows.results || [], total: Number(count?.total || 0), offset: safeOffset, limit: safeLimit };
+}
+
 export async function removeCustomEmojiPack(env, setName) {
   await env.DB.prepare("DELETE FROM system_bot_custom_emojis WHERE set_name=?").bind(String(setName)).run();
   await env.DB.prepare("DELETE FROM system_bot_emoji_packs WHERE set_name=?").bind(String(setName)).run();
