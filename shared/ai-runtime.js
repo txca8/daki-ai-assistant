@@ -332,13 +332,16 @@ export async function runAIWithRetry(env, messages, temperature = undefined, max
     const state = savedStates.get(provider.name);
     if (state && state.until > now) {
       failures.push(`${provider.name}: cooling down (${state.category}, retry after ${new Date(state.until).toISOString()})`);
+      try { options.onProviderEvent?.({ provider: provider.name, model: provider.model, status: "skipped", error_type: state.category }); } catch (_) {}
       continue;
     }
 
     attempted++;
+    const providerStarted = performance.now();
     try {
       const raw = await provider.call();
       const parsed = parseAIResponse(raw);
+      try { options.onProviderEvent?.({ provider: provider.name, model: provider.model, status: "success", duration_ms: performance.now() - providerStarted }); } catch (_) {}
       if (state || providerState.has(stateKey(scope, provider.name))) {
         updates.push([provider.name, { until: 0, category: "healthy" }]);
       }
@@ -350,6 +353,7 @@ export async function runAIWithRetry(env, messages, temperature = undefined, max
         ? error
         : new ProviderError(provider.name, "internal", aiSafeString(error?.message || error, 350));
       logProviderFailure(scope, provider.name, failure);
+      try { options.onProviderEvent?.({ provider: provider.name, model: provider.model, status: "failed", duration_ms: performance.now() - providerStarted, error_type: failure.category, error_code: failure.status }); } catch (_) {}
       failures.push(scope === "bot"
         ? `${provider.name}: ${failure.category} (${aiSafeString(failure.message, 180)})`
         : `${provider.name}: ${failure.category}`);
