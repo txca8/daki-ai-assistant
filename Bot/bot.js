@@ -29,7 +29,7 @@ import { listWorkerDeployments, rollbackWorkerVersion, getWorkerSchedules, updat
 import { ensureAdditionalSchemaOnce } from "../shared/system-schema.js";
 import { CHALLENGE_START_JPG_BASE64 } from "../shared/challenge-art.js";
 import { parseSubscriptionInput, listSubscriptionChats, addSubscriptionChat, deleteSubscriptionChat, checkAllSubscriptions, subscriptionKeyboard } from "./subscription.js";
-import { DEFAULT_CUSTOM_EMOJI_PACK_URLS, importCustomEmojiPack, listCustomEmojiPacks, removeCustomEmojiPack, searchCustomEmojis, toggleCustomEmojiFavorite, updateCustomEmojiKeywords, applyCustomEmojiPlaceholders, sliceEntitiesForText, customEmojiPlaceholdersToHtml } from "./custom-emoji.js";
+import { DEFAULT_CUSTOM_EMOJI_PACK_URLS, importCustomEmojiPack, listCustomEmojiPacks, listCustomEmojisInPack, removeCustomEmojiPack, searchCustomEmojis, toggleCustomEmojiFavorite, updateCustomEmojiKeywords, applyCustomEmojiPlaceholders, sliceEntitiesForText, customEmojiPlaceholdersToHtml } from "./custom-emoji.js";
 
 /*
  * DAKI Telegram Business + Group Assistant
@@ -879,13 +879,17 @@ async function renderPanel(env,query,section="home") {
   }
   if (section === "emoji") {
     const packs=await listCustomEmojiPacks(env);
-    const emojis=await searchCustomEmojis(env,"",12);
-    const rows=packs.slice(0,8).map(pack=>[{text:`حذف ${safeString(pack.title,30)} (${pack.emoji_count})`,callback_data:`panel:emoji:delete:${pack.set_name}`}]);
+    const rows=[];
+    for (let index=0;index<Math.min(packs.length,18);index++) {
+      const pack=packs[index];
+      rows.push([{text:`${safeString(pack.title,38)} (${pack.emoji_count})`,callback_data:`panel:emoji:pack:${index}:0`}]);
+      rows.push([{text:`حذف الحزمة: ${safeString(pack.title,28)}`,callback_data:`panel:emoji:delete:${index}`}]);
+    }
     rows.push([{text:"استيراد حزمة من رابط",callback_data:"panel:emoji:import"},{text:"استيراد الحزم التسع",callback_data:"panel:emoji:defaults"}]);
-    rows.push([{text:"عرض الرموز المحفوظة",callback_data:"panel:emoji:list"}]);
+    rows.push([{text:"عرض المفضلة",callback_data:"panel:emoji:list"}]);
     rows.push([{text:"رمز إعلانات التحديث",callback_data:"panel:emoji:default:release"},{text:"رمز التعطل",callback_data:"panel:emoji:default:outage"}]);
     rows.push([{text:"رمز عودة الخدمة",callback_data:"panel:emoji:default:recovery"}]);
-    return editPanelMessage(env,query,panelText("مكتبة Premium Emoji","إدارة الرموز المميزة",`الحزم: ${packs.length} | الرموز: ${emojis.length} معروضة من المكتبة`,packs.slice(0,12).map(p=>`${p.title}: ${p.emoji_count} رمز`)),markup(rows));
+    return editPanelMessage(env,query,panelText("مكتبة Premium Emoji","الحزم المحفوظة",`عدد الحزم: ${packs.length}. اختر الحزمة لعرض الرموز المميزة الفعلية في صفحة معاينة مستقلة.`,packs.length?packs.slice(0,18).map(p=>`${p.title} — ${p.emoji_count} رمز`):["لم تُستورد أي حزمة بعد."]),markup(rows));
   }
   if (section === "stats") return editPanelMessage(env,query,panelText("الإحصائيات","بيانات الاستخدام","اختر نوع الإحصائية التي تريد عرضها."),markup([[{text:"المجموعات",callback_data:"panel:stats:groups"},{text:"المستخدمون",callback_data:"panel:stats:users"}]]));
   if (section === "settings") {
@@ -1762,14 +1766,45 @@ async function handlePanelCallback(env,query,data) {
     await setPanelPending(env,actor,{type:`emoji_default_${kind}`});
     await editPanelMessage(env,query,panelText("تعيين الرمز الافتراضي",kind,"أرسل custom_emoji_id من المكتبة. أرسل none لإلغاء الرمز الافتراضي."),markup([])); return true;
   }
+  if(data.startsWith("panel:emoji:pack:")) {
+    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
+    const match=data.match(/^panel:emoji:pack:(\d{1,3}):(\d{1,6})$/);
+    if(!match) return true;
+    const packIndex=Number(match[1]), page=Math.max(0,Number(match[2])||0), pageSize=12;
+    const packs=await listCustomEmojiPacks(env);
+    const pack=packs[packIndex];
+    if(!pack) { await answerCallback(env,query.id,"الحزمة غير موجودة."); return true; }
+    const setName=pack.set_name;
+    const result=await listCustomEmojisInPack(env,setName,pageSize,page*pageSize);
+    if(!result.total) { await answerCallback(env,query.id,"هذه الحزمة غير موجودة أو لا تحتوي على رموز."); await renderPanel(env,query,"emoji"); return true; }
+    const previewLines=[];
+    for(let i=0;i<result.items.length;i+=3) previewLines.push(result.items.slice(i,i+3).map(item=>`[${item.emoji_id}]`).join("   "));
+    const preview=`${pack.title}\nالصفحة ${page+1} من ${Math.max(1,Math.ceil(result.total/pageSize))}\n\n${previewLines.join("\n")}`;
+    const buttons=[];
+    for(let i=0;i<result.items.length;i+=3) buttons.push(result.items.slice(i,i+3).map((item,j)=>({text:`${item.is_favorite?"★ ":""}اختيار ${page*pageSize+i+j+1}`,callback_data:`panel:emoji:pick:${item.emoji_id}`})));
+    const nav=[];
+    if(page>0) nav.push({text:"العودة",callback_data:`panel:emoji:pack:${packIndex}:${page-1}`});
+    if((page+1)*pageSize<result.total) nav.push({text:"التالي",callback_data:`panel:emoji:pack:${packIndex}:${page+1}`});
+    if(nav.length) buttons.push(nav);
+    buttons.push([{text:"العودة إلى الحزم",callback_data:"panel:emoji"}]);
+    await sendMessage(env,query.message.chat.id,preview,{reply_markup:{inline_keyboard:buttons}});
+    await answerCallback(env,query.id,"تم عرض الرموز المميزة الفعلية.");
+    return true;
+  }
+  if(data.startsWith("panel:emoji:pick:")) {
+    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
+    const emojiId=data.slice("panel:emoji:pick:".length);
+    const item=await env.DB.prepare("SELECT emoji_id,set_name,emoji,is_favorite FROM system_bot_custom_emojis WHERE emoji_id=?").bind(emojiId).first();
+    if(!item) { await answerCallback(env,query.id,"الرمز غير موجود."); return true; }
+    const state=await toggleCustomEmojiFavorite(env,emojiId);
+    await sendMessage(env,query.message.chat.id,`معاينة الرمز: [${emojiId}]\nالمعرّف: ${emojiId}\nالحزمة: ${item.set_name}\nالمفضلة: ${Number(state?.is_favorite)===1?"نعم":"لا"}`);
+    await answerCallback(env,query.id,Number(state?.is_favorite)===1?"أُضيف الرمز إلى المفضلة.":"أُزيل الرمز من المفضلة.");
+    return true;
+  }
   if(data.startsWith("panel:emoji:fav:")) {
     if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
     await toggleCustomEmojiFavorite(env,data.slice("panel:emoji:fav:".length));
-    const rows=await searchCustomEmojis(env,"",20);
-    const body=rows.map((e,i)=>`${i+1}. ${e.emoji} — ${e.emoji_id}${e.is_favorite?" ★":""}`).join("\n")||"المكتبة فارغة.";
-    const buttons=rows.map(e=>[{text:`${e.is_favorite?"إزالة المفضلة":"إضافة للمفضلة"}: ${e.emoji}`,callback_data:`panel:emoji:fav:${e.emoji_id}`}]);
-    buttons.push([{text:"رجوع",callback_data:"panel:emoji"}]);
-    await editPanelMessage(env,query,panelText("الرموز المحفوظة","Premium Custom Emoji",body),markup(buttons)); return true;
+    await renderPanel(env,query,"emoji"); return true;
   }
   if(data==="panel:emoji:import") {
     if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
@@ -1786,15 +1821,21 @@ async function handlePanelCallback(env,query,data) {
   }
   if(data==="panel:emoji:list") {
     if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
-    const rows=await searchCustomEmojis(env,"",20);
-    const body=rows.map((e,i)=>`${i+1}. ${e.emoji} — ${e.emoji_id}${e.is_favorite?" ★":""}`).join("\n")||"المكتبة فارغة.";
-    const buttons=rows.map(e=>[{text:`${e.is_favorite?"إزالة المفضلة":"إضافة للمفضلة"}: ${e.emoji}`,callback_data:`panel:emoji:fav:${e.emoji_id}`}]);
-    buttons.push([{text:"رجوع",callback_data:"panel:emoji"}]);
-    await editPanelMessage(env,query,panelText("الرموز المحفوظة","Premium Custom Emoji",body),markup(buttons)); return true;
+    const rows=await env.DB.prepare("SELECT emoji_id,set_name,emoji,is_favorite FROM system_bot_custom_emojis WHERE is_favorite=1 ORDER BY added_at DESC LIMIT 24").all();
+    const items=rows.results||[];
+    if(!items.length) { await editPanelMessage(env,query,panelText("الرموز المفضلة","المكتبة","لم تضف أي رمز إلى المفضلة بعد."),markup([])); return true; }
+    const lines=[]; for(let i=0;i<items.length;i+=3) lines.push(items.slice(i,i+3).map(e=>`[${e.emoji_id}]`).join("   "));
+    const buttons=[]; for(let i=0;i<items.length;i+=3) buttons.push(items.slice(i,i+3).map((e,j)=>({text:`إزالة ${i+j+1}`,callback_data:`panel:emoji:pick:${e.emoji_id}`})));
+    buttons.push([{text:"العودة إلى الحزم",callback_data:"panel:emoji"}]);
+    await sendMessage(env,query.message.chat.id,`الرموز المفضلة — معاينة فعلية\n\n${lines.join("\n")}`,{reply_markup:{inline_keyboard:buttons}});
+    return true;
   }
   if(data.startsWith("panel:emoji:delete:")) {
     if(actor!==OWNER_ID) { await answerCallback(env,query.id,"الحذف متاح للمالك فقط."); return true; }
-    await removeCustomEmojiPack(env,data.slice("panel:emoji:delete:".length)); await renderPanel(env,query,"emoji"); return true;
+    const index=Number(data.slice("panel:emoji:delete:".length));
+    const pack=(await listCustomEmojiPacks(env))[index];
+    if(pack) await removeCustomEmojiPack(env,pack.set_name);
+    await renderPanel(env,query,"emoji"); return true;
   }
   if(data==="panel:subscription:toggle") { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تغيير إعداد الاشتراك."); return true; } const enabled=await getSetting(env,"subscription_enabled","0"); if(enabled!=="1" && (await ensureLegacySubscriptionImported(env)).length===0) { await sendMessage(env,query.message.chat.id,"أضف قناة أو مجموعة واحدة على الأقل قبل تفعيل الاشتراك الإجباري."); await renderPanel(env,query,"subscription"); return true; } await setSetting(env,"subscription_enabled",enabled==="1"?"0":"1",actor); await renderPanel(env,query,"subscription"); return true; }
   if(data==="panel:subscription:notify") { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تغيير إعداد الاشتراك."); return true; } const enabled=await getSetting(env,"subscription_notify","0"); await setSetting(env,"subscription_notify",enabled==="1"?"0":"1",actor); await renderPanel(env,query,"subscription"); return true; }
