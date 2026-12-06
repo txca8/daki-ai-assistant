@@ -1,14 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { isHeartMessageCandidate, isHeartLayerEnabled, parseHeartDecision, HEART_LAYER_POLICY } from "../Bot/heart-layer.js";
+import { isHeartMessageCandidate, isHeartLayerEnabled, parseHeartDecision, HEART_LAYER_POLICY, isExplicitlyAddressedToBot, messageWithReplyContext } from "../Bot/heart-layer.js";
 
-test("Heart Layer only considers unaddressed human group text", () => {
+test("Heart Layer records addressed messages and reply context", () => {
   assert.equal(isHeartMessageCandidate({ chat:{type:"supergroup"}, from:{id:1}, text:"شلونكم؟" }, "DakiSchuleBot"), true);
   assert.equal(isHeartMessageCandidate({ chat:{type:"private"}, from:{id:1}, text:"شلونكم؟" }, "DakiSchuleBot"), false);
   assert.equal(isHeartMessageCandidate({ chat:{type:"group"}, from:{id:1}, text:"/start" }, "DakiSchuleBot"), false);
-  assert.equal(isHeartMessageCandidate({ chat:{type:"group"}, from:{id:1}, text:"مرحبا @DakiSchuleBot" }, "DakiSchuleBot"), false);
+  assert.equal(isHeartMessageCandidate({ chat:{type:"group"}, from:{id:1}, text:"مرحبا @DakiSchuleBot" }, "DakiSchuleBot"), true);
   assert.equal(isHeartMessageCandidate({ chat:{type:"group"}, from:{id:1,is_bot:true}, text:"مرحبا" }, "DakiSchuleBot"), false);
+});
+
+
+test("Heart Layer recognizes direct calls and includes the replied-to text", () => {
+  assert.equal(isExplicitlyAddressedToBot({ text:"بوت شو رأيك؟" }, "DakiSchuleBot"), true);
+  assert.equal(isExplicitlyAddressedToBot({ text:"شو رأيك؟", reply_to_message:{from:{is_bot:true}} }, "DakiSchuleBot"), true);
+  assert.equal(isExplicitlyAddressedToBot({ text:"وضع سامي زفت" }, "DakiSchuleBot"), false);
+  assert.match(messageWithReplyContext({ text:"بوت شو رأيك؟", reply_to_message:{text:"وضع سامي زفت",from:{first_name:"سارة"}} }), /سارة.*وضع سامي زفت/);
 });
 
 test("Heart Layer is enabled by default and can be disabled per group", () => {
@@ -41,6 +49,7 @@ test("Heart Layer runs after Bot security filters and before the ordinary group-
   const muteFilter = source.indexOf("SELECT until_ts FROM system_mutes WHERE system_scope='bot'");
   const heart = source.indexOf("await processHeartMessage(env,msg");
   const mentionGate = source.indexOf("!(await isGroupAllowed(env,chatId,messageText,msg.reply_to_message,business))");
+  assert.match(source, /if \(heartResult\?\.handled\) return/);
   assert.ok(antiSpam >= 0 && linkFilter > antiSpam);
   assert.ok(banFilter > linkFilter && groupBanFilter > banFilter && muteFilter > groupBanFilter);
   assert.ok(heart > muteFilter && mentionGate > heart);
