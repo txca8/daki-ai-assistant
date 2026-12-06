@@ -145,10 +145,10 @@ export default {
         const versionId = String(env?.CF_VERSION_METADATA?.id || DAKI_RELEASE_NOTES.version);
         await reconcileBotOutageAnnouncements(env);
         await queueReleaseAnnouncement(env, versionId, DAKI_RELEASE_NOTES);
-        const delivery = await flushBotAnnouncements(env, async (targetEnv, chatId, message) => {
+        const delivery = await flushBotAnnouncements(env, async (targetEnv, chatId, message, options = {}) => {
           const response = await fetch(`https://api.telegram.org/bot${targetEnv.TELEGRAM_BOT_TOKEN}/sendMessage`, {
             method: "POST", headers: { "content-type": "application/json" },
-            body: JSON.stringify({ chat_id: chatId, text: message, disable_web_page_preview: true })
+            body: JSON.stringify({ chat_id: chatId, text: message, ...options, disable_web_page_preview: true })
           });
           const result = await response.json().catch(() => ({}));
           if (!response.ok || !result.ok) throw new Error(result.description || `Telegram ${response.status}`);
