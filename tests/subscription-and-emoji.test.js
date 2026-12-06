@@ -73,3 +73,17 @@ test("new subscription and emoji tables are initialized in Bot-only schema",asyn
   assert.match(bot,/CREATE TABLE IF NOT EXISTS system_bot_emoji_packs/);
   assert.match(bot,/CREATE TABLE IF NOT EXISTS system_bot_custom_emojis/);
 });
+
+
+test("emoji library UI uses real custom emoji previews and paginated pack navigation",async()=>{
+  const {readFile}=await import("node:fs/promises");
+  const bot=await readFile(new URL("../Bot/bot.js",import.meta.url),"utf8");
+  const emoji=await readFile(new URL("../Bot/custom-emoji.js",import.meta.url),"utf8");
+  assert.match(bot,/panel:emoji:pack:/);
+  assert.match(bot,/panel:emoji:pick:/);
+  assert.match(bot,/العودة/);
+  assert.match(bot,/التالي/);
+  assert.match(bot,/previewLines/);
+  assert.match(emoji,/listCustomEmojisInPack/);
+  assert.match(bot,/sendMessage\(env,query\.message\.chat\.id,preview/);
+});
