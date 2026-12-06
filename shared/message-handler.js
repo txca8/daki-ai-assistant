@@ -2,7 +2,7 @@ import { getScopedConfigValue } from "../shared/system-settings.js";
 
 // Dedicated message-processing module. Dependencies are injected by its owning system.
 export function createMessageHandler(deps) {
-  const { processHeartMessage, OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, incrementUsageCounter, notifyBotAIOutage, releaseBotAIOutageNotification, markBotAIRecovered, botOutageReply, isBotProviderOutage, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, notifyNewUser, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate } = deps;
+  const { processHeartMessage, OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, incrementUsageCounter, notifyBotAIOutage, releaseBotAIOutageNotification, markBotAIRecovered, botOutageReply, isBotProviderOutage, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, notifyNewUser, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate, checkBotSubscription } = deps;
   return async function handleMessage(env, msg, business, trace = null) {
   if (!msg?.chat || !msg?.from) return;
   const actorId = getUserId(msg.from);
@@ -198,9 +198,14 @@ export function createMessageHandler(deps) {
   }
   // Mandatory channel subscription gate for private Bot users.
   if (!business && !isGroup && actorId !== OWNER_ID && !(await getAdmin(env,actorId)) && await getScopedConfigValue(env,"bot","subscription_enabled","0") === "1") {
-    const channel=await getScopedConfigValue(env,"bot","subscription_channel","");
-    let subscribed=!channel; // If the channel is unset, fail open rather than lock all users out.
-    if(channel) { try { const member=await tg(env,"getChatMember",{chat_id:channel,user_id:Number(actorId)}); subscribed=["member","administrator","creator"].includes(member?.status)||(member?.status==="restricted"&&member?.is_member===true); } catch(_){} }
+    let subscribed=true;
+    try {
+      if(typeof checkBotSubscription === "function") { const result=await checkBotSubscription(env,actorId); subscribed=!!result?.ok; }
+      else {
+        const channel=await getScopedConfigValue(env,"bot","subscription_channel","");
+        if(channel) { const member=await tg(env,"getChatMember",{chat_id:channel,user_id:Number(actorId)}); subscribed=["member","administrator","creator"].includes(member?.status)||(member?.status==="restricted"&&member?.is_member===true); }
+      }
+    } catch(_) { subscribed=false; }
     if(!subscribed) { if(typeof sendSubscriptionGate === "function") await sendSubscriptionGate(env,msg); return; }
   }
   // Gate ordinary group text before the AI handoff classifier; slash commands remain available.
