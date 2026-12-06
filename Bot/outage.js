@@ -1,4 +1,3 @@
-import { applyCustomEmojiPlaceholders } from "./custom-emoji.js";
 const UPDATES_CHANNEL = "@DakiUpdates";
 const UPDATES_URL = "https://t.me/DakiUpdates";
 
@@ -57,11 +56,7 @@ export async function flushBotAnnouncements(env, sendMessage, limit = 10) {
     if (!Number(claim?.meta?.changes || 0)) continue;
     attempted++;
     try {
-      const setting = await env.DB.prepare("SELECT config_value FROM system_config WHERE system_scope='bot' AND config_key=?").bind(`custom_emoji_default_${item.kind}`).first();
-      const emojiId=String(setting?.config_value||"").trim();
-      const messageText=emojiId && /^\d{1,20}$/.test(emojiId) ? `[${emojiId}] ${item.message_text}` : item.message_text;
-      const prepared=applyCustomEmojiPlaceholders(messageText);
-      await sendMessage(env,item.chat_id,prepared.text,prepared.entities.length?{entities:prepared.entities}:{} ,item.kind);
+      await sendMessage(env,item.chat_id,item.message_text,{},item.kind);
       await env.DB.prepare(`UPDATE system_bot_announcements_outbox
         SET status='sent', sent_at=?, updated_at=?, last_error=NULL WHERE id=? AND status='sending'`)
         .bind(Date.now(), Date.now(), item.id).run();
