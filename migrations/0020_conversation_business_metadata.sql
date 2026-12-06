@@ -1,3 +1,4 @@
--- Add metadata required by Telegram Business and shared conversation persistence.
--- Safe for legacy installations: add missing columns only.
-ALTER TABLE conversations ADD COLUMN chat_type TEXT DEFAULT 'private';
+-- Conversation metadata is provisioned by the legacy bootstrap for fresh databases.
+-- The existing remote D1 database already contains both columns.
+-- Keep this migration intentionally empty: SQLite/D1 does not support
+-- ALTER TABLE ADD COLUMN IF NOT EXISTS, and duplicate ALTERs fail.
