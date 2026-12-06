@@ -15,6 +15,8 @@ import { getScopedTigrisObject, putScopedTigrisObject, deleteScopedTigrisObject 
 import { upsertFileMetadata, deleteFileMetadata, purgeExpiredSupabaseUsageEvents, listExpiredFileMetadata } from "./database/supabase.js";
 import { purgeExpiredD1OperationalData } from "./database/d1.js";
 import { createBotTrace, persistBotTrace, endTraceStage, failBotTrace } from "./Bot/trace-journal.js";
+import { flushBotAnnouncements, queueReleaseAnnouncement, reconcileBotOutageAnnouncements } from "./Bot/outage.js";
+import { DAKI_RELEASE_NOTES } from "./shared/release-notes.js";
 
 // Root entry point: webhook validation and routing only.
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -139,6 +141,21 @@ export default {
     }
 
     if (env?.DB) {
+      ctx.waitUntil(runCleanup("Bot update announcements", async () => {
+        const versionId = String(env?.CF_VERSION_METADATA?.id || DAKI_RELEASE_NOTES.version);
+        await reconcileBotOutageAnnouncements(env);
+        await queueReleaseAnnouncement(env, versionId, DAKI_RELEASE_NOTES);
+        const delivery = await flushBotAnnouncements(env, async (targetEnv, chatId, message) => {
+          const response = await fetch(`https://api.telegram.org/bot${targetEnv.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ chat_id: chatId, text: message, disable_web_page_preview: true })
+          });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok || !result.ok) throw new Error(result.description || `Telegram ${response.status}`);
+          return result.result;
+        }, 15);
+        return { version: DAKI_RELEASE_NOTES.version, versionId, ...delivery };
+      }));
       ctx.waitUntil(runCleanup("Cloudflare D1 operational data", async () => ({
         deleted: await purgeExpiredD1OperationalData(env)
       })));
@@ -207,7 +224,10 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
-      return json({ ok: true, service: "DAKI", status: "running", modules: ["Bot", "Business"] });
+      return json({
+        ok: true, service: "DAKI", status: "running", version: DAKI_RELEASE_NOTES.version,
+        deployment_id: env?.CF_VERSION_METADATA?.id || null, modules: ["Bot", "Business"]
+      });
     }
 
     if (request.method === "GET" && url.pathname === "/internal/services/check") {
