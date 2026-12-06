@@ -28,10 +28,12 @@ import { ADMIN_PANEL_PNG_BASE64, USER_PANEL_PNG_BASE64, GROUP_PANEL_PNG_BASE64 }
 import { listWorkerDeployments, rollbackWorkerVersion, getWorkerSchedules, updateWorkerSchedules } from "../shared/cloudflare-management.js";
 import { ensureAdditionalSchemaOnce } from "../shared/system-schema.js";
 import { CHALLENGE_START_JPG_BASE64 } from "../shared/challenge-art.js";
+import { parseSubscriptionInput, listSubscriptionChats, addSubscriptionChat, deleteSubscriptionChat, checkAllSubscriptions, subscriptionKeyboard } from "./subscription.js";
+import { DEFAULT_CUSTOM_EMOJI_PACK_URLS, importCustomEmojiPack, listCustomEmojiPacks, removeCustomEmojiPack, searchCustomEmojis, toggleCustomEmojiFavorite, updateCustomEmojiKeywords, applyCustomEmojiPlaceholders, sliceEntitiesForText, customEmojiPlaceholdersToHtml } from "./custom-emoji.js";
 
 /*
  * DAKI Telegram Business + Group Assistant
- * Version: 3.1.5
+ * Version: 3.1.6
  * Cloudflare Worker bindings:
  *   AI  - Workers AI
  *   DB  - D1 database (daki-db)
@@ -155,17 +157,29 @@ async function sendChallengeCover(env, chatId, caption, imageBase64) {
   for(let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
   const form=new FormData(); form.append("chat_id",String(chatId));
   form.append("photo",new Blob([bytes],{type:"image/jpeg"}),"daki-challenge-start.jpg");
-  form.append("caption",String(caption ?? "")); form.append("parse_mode","HTML");
+  const captionText=String(caption ?? "");
+  if(/<\/?[a-z][^>]*>/i.test(captionText)) {
+    form.append("caption",customEmojiPlaceholdersToHtml(captionText));
+    form.append("parse_mode","HTML");
+  } else {
+    const preparedCaption=applyCustomEmojiPlaceholders(captionText);
+    form.append("caption",preparedCaption.text);
+    if(preparedCaption.entities.length) form.append("caption_entities",JSON.stringify(preparedCaption.entities));
+  }
   const response=await fetch(TELEGRAM_API(env.TELEGRAM_BOT_TOKEN,"sendPhoto"),{method:"POST",body:form});
   const data=await response.json().catch(()=>({}));
   if(!response.ok||!data.ok) throw new Error(data.description||`Telegram sendPhoto failed: ${response.status}`);
   return data.result;
 }
 async function sendMessage(env, chatId, message, options = {}) {
+  const sourceText=safeString(message, MAX_TELEGRAM_TEXT);
+  const htmlMode=String(options.parse_mode||"").toUpperCase()==="HTML";
+  const prepared=htmlMode?{text:customEmojiPlaceholdersToHtml(sourceText),entities:[]}:applyCustomEmojiPlaceholders(sourceText,options.entities||[]);
   const payload = {
     chat_id: chatId,
-    text: safeString(message, MAX_TELEGRAM_TEXT),
-    ...options
+    text: prepared.text,
+    ...options,
+    ...(prepared.entities.length?{entities:prepared.entities}:{}),
   };
   return tg(env, "sendMessage", payload);
 }
@@ -191,6 +205,25 @@ async function answerCallback(env, callbackId, message = "") {
 }
 const botSchemaInitialization = new WeakMap();
 const BOT_ONLY_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS system_bot_subscription_chats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+    username TEXT, invite_link TEXT, chat_type TEXT NOT NULL DEFAULT 'channel', added_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_bot_subscription_chats_added ON system_bot_subscription_chats(added_at,id)`,
+  `CREATE TABLE IF NOT EXISTS system_bot_emoji_packs (
+    set_name TEXT PRIMARY KEY, title TEXT NOT NULL, emoji_count INTEGER NOT NULL DEFAULT 0,
+    added_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS system_bot_custom_emojis (
+    emoji_id TEXT PRIMARY KEY, set_name TEXT NOT NULL, emoji TEXT NOT NULL DEFAULT '',
+    sticker_file_id TEXT NOT NULL DEFAULT '', keywords TEXT NOT NULL DEFAULT '',
+    is_favorite INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL,
+    FOREIGN KEY(set_name) REFERENCES system_bot_emoji_packs(set_name) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_bot_custom_emojis_pack ON system_bot_custom_emojis(set_name,emoji_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_bot_custom_emojis_favorite ON system_bot_custom_emojis(is_favorite,emoji_id)`,
+
+
   `CREATE TABLE IF NOT EXISTS system_group_instruction_archive (
     id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, instruction TEXT NOT NULL,
     created_by TEXT, deleted_by TEXT, archived_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -311,7 +344,7 @@ const COMMAND_SYSTEM = createCommandSystem({
 });
 const commandReply = COMMAND_SYSTEM.execute;
 const ADMIN_ROLE_RANK = Object.freeze({ primary_owner: 1000, owner: 90, super_admin: 80, admin: 70, moderator: 60, support: 50, watcher: 40, translator: 20, member: 0, restricted: 0 });
-const handleMessage = createMessageHandler({ processHeartMessage, OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, incrementUsageCounter, notifyBotAIOutage, releaseBotAIOutageNotification, markBotAIRecovered, botOutageReply, isBotProviderOutage, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate, notifyNewUser });
+const handleMessage = createMessageHandler({ processHeartMessage, OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, incrementUsageCounter, notifyBotAIOutage, releaseBotAIOutageNotification, markBotAIRecovered, botOutageReply, isBotProviderOutage, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate, checkBotSubscription, notifyNewUser });
 async function logError(env, type, error, details = "") {
   const msg = safeString(error?.message || error, 1000);
   console.error(type, msg, details);
@@ -601,7 +634,7 @@ function panelBackTarget(section = "home") {
     communication: "home", community: "home", ai: "home", security: "home",
     monitoring: "home", trace: "monitoring", data: "home", tasks: "home", development: "home",
     alerts: "communication", ads: "communication", broadcast: "communication",
-    welcome: "communication", subscription: "communication",
+    welcome: "communication", subscription: "communication", emoji: "communication",
     stats: "community", blocked: "community",
     "ai:manage": "ai", providers: "ai", usage: "ai",
     roles: "security", memory: "security", emergency: "security", settings: "security", "settings:model": "security", identity: "security",
@@ -704,7 +737,7 @@ async function renderPanel(env,query,section="home") {
     }
   }
   const groupedSections = {
-    communication: { title:"مركز التواصل", desc:"إرسال الإعلانات وإدارة التنبيهات ورسائل الترحيب والاشتراك.", rows:[[ {text:"الإذاعة",callback_data:"panel:broadcast"},{text:"التنبيهات",callback_data:"panel:alerts"} ],[{text:"مركز الإعلانات",callback_data:"panel:ads"}],[{text:"رسائل الترحيب",callback_data:"panel:welcome"},{text:"الاشتراك",callback_data:"panel:subscription"}]] },
+    communication: { title:"مركز التواصل", desc:"إرسال الإعلانات وإدارة التنبيهات ورسائل الترحيب والاشتراك.", rows:[[ {text:"الإذاعة",callback_data:"panel:broadcast"},{text:"التنبيهات",callback_data:"panel:alerts"} ],[{text:"مركز الإعلانات",callback_data:"panel:ads"}],[{text:"رسائل الترحيب",callback_data:"panel:welcome"},{text:"الاشتراك",callback_data:"panel:subscription"}],[{text:"مكتبة Premium Emoji",callback_data:"panel:emoji"}]] },
     community: { title:"إدارة المجتمع", desc:"متابعة المستخدمين والمجموعات والإحصاءات وحالات الحظر.", rows:[[ {text:"المستخدمون",callback_data:"panel:stats:users"},{text:"المجموعات",callback_data:"panel:stats:groups"} ],[{text:"الإحصائيات",callback_data:"panel:stats"},{text:"إدارة الحظر",callback_data:"panel:blocked"}]] },
     ai: { title:"مركز الذكاء", desc:"تشغيل المساعد وإدارة النموذج ومراجعة المزودات والاستهلاك.", rows:[[ {text:"إدارة الذكاء",callback_data:"panel:ai:manage"},{text:"مراقبة المزودات",callback_data:"panel:providers"} ],[{text:"مصدر الاستهلاك",callback_data:"panel:usage"}]] },
     security: { title:"الأمان والصلاحيات", desc:"إدارة المشرفين والذاكرة والحماية والإعدادات العامة.", rows:[[ {text:"الصلاحيات",callback_data:"panel:roles"},{text:"إدارة الذاكرة",callback_data:"panel:memory"} ],[{text:"وضع الطوارئ",callback_data:"panel:emergency"},{text:"الإعدادات العامة",callback_data:"panel:settings"}]] },
@@ -835,9 +868,24 @@ async function renderPanel(env,query,section="home") {
   if (section === "broadcast") return editPanelMessage(env,query,panelText("الإذاعة","تحديد الجمهور","اختر الفئة التي تريد إرسال الإعلان إليها."),markup([[{text:"الخاص",callback_data:"panel:broadcast:private"},{text:"المجموعات",callback_data:"panel:broadcast:groups"}],[{text:"الجميع",callback_data:"panel:broadcast:all"}]]));
   if (section === "subscription") {
     const enabled=await getSetting(env,"subscription_enabled","0");
-    const channel=await getSetting(env,"subscription_channel","");
-    const textValue=await getSetting(env,"subscription_text","يرجى الاشتراك في القناة لمتابعة استخدام DAKI.");
-    return editPanelMessage(env,query,panelText("الاشتراك الإجباري","حالة الخدمة",`الحالة: ${enabled==="1"?"مفعّل":"متوقف"}`,[`القناة: ${channel||"غير محددة"}`,`الرسالة: ${safeString(textValue,250)}`]),markup([[{text:"تعيين الرسالة",callback_data:"panel:input:subscription_text"},{text:"تعيين القناة",callback_data:"panel:input:subscription_channel"}],[{text:"رابط القناة",callback_data:"panel:input:subscription_url"}],[{text:enabled==="1"?"إيقاف الاشتراك":"تفعيل الاشتراك",callback_data:"panel:subscription:toggle"},{text:(await getSetting(env,"subscription_notify","0"))==="1"?"إيقاف إشعار الاشتراك":"تشغيل إشعار الاشتراك",callback_data:"panel:subscription:notify"}]]));
+    const chats=await ensureLegacySubscriptionImported(env);
+    const textValue=await getSetting(env,"subscription_text","يرجى الاشتراك في القنوات والمجموعات التالية لمتابعة استخدام DAKI.");
+    const lines=chats.slice(0,18).map((c,i)=>`${i+1}. ${safeString(c.title,70)} (${c.chat_type})`);
+    const rows=chats.slice(0,20).map(c=>[{text:`حذف: ${safeString(c.title,35)}`,callback_data:`panel:subscription:del:${c.id}`}]);
+    rows.push([{text:"إضافة قناة أو مجموعة",callback_data:"panel:subscription:add"}]);
+    rows.push([{text:"تعيين رسالة الاشتراك",callback_data:"panel:input:subscription_text"}]);
+    rows.push([{text:enabled==="1"?"إيقاف الاشتراك":"تفعيل الاشتراك",callback_data:"panel:subscription:toggle"},{text:(await getSetting(env,"subscription_notify","0"))==="1"?"إيقاف إشعار الاشتراك":"تشغيل إشعار الاشتراك",callback_data:"panel:subscription:notify"}]);
+    return editPanelMessage(env,query,panelText("الاشتراك الإجباري","قنوات ومجموعات متعددة",`الحالة: ${enabled==="1"?"مفعّل":"متوقف"}`,[`عدد الجهات: ${chats.length}`,`رسالة الاشتراك: ${safeString(textValue,180)}`,...(lines.length?lines:["لم تتم إضافة أي جهة بعد."]) ]),markup(rows));
+  }
+  if (section === "emoji") {
+    const packs=await listCustomEmojiPacks(env);
+    const emojis=await searchCustomEmojis(env,"",12);
+    const rows=packs.slice(0,8).map(pack=>[{text:`حذف ${safeString(pack.title,30)} (${pack.emoji_count})`,callback_data:`panel:emoji:delete:${pack.set_name}`}]);
+    rows.push([{text:"استيراد حزمة من رابط",callback_data:"panel:emoji:import"},{text:"استيراد الحزم التسع",callback_data:"panel:emoji:defaults"}]);
+    rows.push([{text:"عرض الرموز المحفوظة",callback_data:"panel:emoji:list"}]);
+    rows.push([{text:"رمز إعلانات التحديث",callback_data:"panel:emoji:default:release"},{text:"رمز التعطل",callback_data:"panel:emoji:default:outage"}]);
+    rows.push([{text:"رمز عودة الخدمة",callback_data:"panel:emoji:default:recovery"}]);
+    return editPanelMessage(env,query,panelText("مكتبة Premium Emoji","إدارة الرموز المميزة",`الحزم: ${packs.length} | الرموز: ${emojis.length} معروضة من المكتبة`,packs.slice(0,12).map(p=>`${p.title}: ${p.emoji_count} رمز`)),markup(rows));
   }
   if (section === "stats") return editPanelMessage(env,query,panelText("الإحصائيات","بيانات الاستخدام","اختر نوع الإحصائية التي تريد عرضها."),markup([[{text:"المجموعات",callback_data:"panel:stats:groups"},{text:"المستخدمون",callback_data:"panel:stats:users"}]]));
   if (section === "settings") {
@@ -895,26 +943,55 @@ async function renderPanel(env,query,section="home") {
   }
   return renderPanel(env,query,"home");
 }
+async function ensureLegacySubscriptionImported(env) {
+  const existing = await listSubscriptionChats(env);
+  const legacy = String(await getSetting(env,"subscription_channel","") || "").trim();
+  if (!legacy) return existing;
+  try {
+    const info = await tg(env,"getChat",{chat_id:legacy});
+    if (!existing.some(item=>String(item.chat_id)===String(info.id))) {
+      let invite = await getSetting(env,"subscription_url","");
+      if(!info.username && !invite) {
+        try { const created=await tg(env,"createChatInviteLink",{chat_id:info.id}); invite=created?.invite_link||""; } catch(_) {}
+      }
+      await addSubscriptionChat(env,Promise.resolve(info),invite || null);
+    }
+  } catch(error) {
+    await logError(env,"SUBSCRIPTION_LEGACY_IMPORT",error,`channel=${legacy}`);
+  }
+  return listSubscriptionChats(env);
+}
+async function checkBotSubscription(env,userId) {
+  const chats=await ensureLegacySubscriptionImported(env);
+  const base=await checkAllSubscriptions(env,userId,tg);
+  const legacy=String(await getSetting(env,"subscription_channel","")||"").trim();
+  const legacyUsername=legacy.startsWith("@")?legacy.slice(1):"";
+  const legacyExists=!legacy || chats.some(item=>String(item.chat_id)===legacy || (legacyUsername && String(item.username||"")===legacyUsername));
+  if(legacy && !legacyExists) {
+    const invite=String(await getSetting(env,"subscription_url","")||"").trim();
+    const fallback={chat_id:legacy,title:legacy,username:legacyUsername||null,invite_link:invite};
+    try {
+      const member=await tg(env,"getChatMember",{chat_id:legacy,user_id:Number(userId)});
+      const status=member?.status;
+      const ok=["member","administrator","creator"].includes(status)||(status==="restricted"&&member?.is_member===true);
+      if(!ok) return {...base,ok:false,missing:[...(base.missing||[]),fallback],all:[...(base.all||[]),fallback]};
+    } catch(_) { return {...base,ok:false,missing:[...(base.missing||[]),fallback],all:[...(base.all||[]),fallback]}; }
+  }
+  return base;
+}
+
 async function sendSubscriptionGate(env,msg) {
-  const channel=await getSetting(env,"subscription_channel","");
-  const url=await getSetting(env,"subscription_url","");
-  const textValue=await getSetting(env,"subscription_text","يرجى الاشتراك في القناة لمتابعة استخدام DAKI.");
-  const link=url || (channel.startsWith("@")?`https://t.me/${channel.slice(1)}`:"");
-  const rows=[];
-  if(link) rows.push([{text:"الاشتراك في القناة",url:link}]);
-  rows.push([{text:"تحقق من الاشتراك",callback_data:"subscription:check"}]);
-  const userName = [msg.from?.first_name, msg.from?.last_name]
-  .filter(Boolean).join(" ").trim() || "صديقي";
-
-const userUsername = msg.from?.username ? `@${msg.from.username}` : "";
-const userId = String(msg.from?.id || "");
-
-const personalizedText = String(textValue)
-  .replace(/\{name\}|#name/gi, userName)
-  .replace(/\{username\}|#username/gi, userUsername)
-  .replace(/\{id\}|#id/gi, userId);
-
-await sendMessage(env,msg.chat.id,personalizedText,{reply_markup:{inline_keyboard:rows}});
+  const chats=await ensureLegacySubscriptionImported(env);
+  const textValue=await getSetting(env,"subscription_text","يرجى الاشتراك في القنوات والمجموعات التالية لمتابعة استخدام DAKI.");
+  const userName=[msg.from?.first_name,msg.from?.last_name].filter(Boolean).join(" ").trim()||"صديقي";
+  const personalizedText=String(textValue).replace(/\{name\}|#name/gi,userName).replace(/\{username\}|#username/gi,msg.from?.username?`@${msg.from.username}`:"").replace(/\{id\}|#id/gi,String(msg.from?.id||""));
+  const legacy=String(await getSetting(env,"subscription_channel","")||"").trim();
+  const legacyUsername=legacy.startsWith("@")?legacy.slice(1):"";
+  const legacyExists=!legacy || chats.some(item=>String(item.chat_id)===legacy || (legacyUsername && String(item.username||"")===legacyUsername));
+  const displayChats=[...chats];
+  if(legacy && !legacyExists) displayChats.push({title:legacy,username:legacyUsername||null,invite_link:await getSetting(env,"subscription_url","")});
+  const keyboard=subscriptionKeyboard(displayChats);
+  await sendMessage(env,msg.chat.id,personalizedText,{reply_markup:keyboard});
 }
 async function broadcastSend(env,actorId,target,payload,onProgress=null) {
   const content = typeof payload === "string" ? { text: payload } : (payload || {});
@@ -932,8 +1009,12 @@ async function broadcastSend(env,actorId,target,payload,onProgress=null) {
   for(let i=0;i<ids.length;i++) {
     try {
       const reply_markup=Array.isArray(content.inline_keyboard)&&content.inline_keyboard.length?{inline_keyboard:content.inline_keyboard}:undefined;
-      if (content.photo_file_id) await tg(env,"sendPhoto",{chat_id:ids[i],photo:content.photo_file_id,...(content.caption ? {caption:safeString(content.caption,1024)} : {}),...(reply_markup?{reply_markup}:{})});
-      else await tg(env,"sendMessage",{chat_id:ids[i],text:safeString(content.text || "",4000),...(reply_markup?{reply_markup}:{})});
+      const captionText=safeString(content.caption||"",1024);
+      const mediaPayload={chat_id:ids[i],...(captionText?{caption:captionText}:{}),...(Array.isArray(content.caption_entities)&&content.caption_entities.length?{caption_entities:content.caption_entities}:{}),...(reply_markup?{reply_markup}:{})};
+      if(content.photo_file_id) await tg(env,"sendPhoto",{...mediaPayload,photo:content.photo_file_id});
+      else if(content.video_file_id) await tg(env,"sendVideo",{...mediaPayload,video:content.video_file_id});
+      else if(content.document_file_id) await tg(env,"sendDocument",{...mediaPayload,document:content.document_file_id});
+      else await tg(env,"sendMessage",{chat_id:ids[i],text:safeString(content.text || "",4000),...(Array.isArray(content.entities)&&content.entities.length?{entities:content.entities}:{}),...(reply_markup?{reply_markup}:{})});
       sent++;
     } catch(_) { failed++; }
     const completed=i+1;
@@ -1185,23 +1266,59 @@ async function processPanelPending(env,msg) {
   if(String(pending.type||"").startsWith("custom_command") && userId!==OWNER_ID && !(await hasPermission(env,userId,"commands.manage"))) { await clearPanelPending(env,userId); await sendMessage(env,msg.chat.id,"لم تعد لديك صلاحية إدارة الأوامر."); return true; }
   if(pending.type==="clearmemory" && userId!==OWNER_ID && !(await hasPermission(env,userId,"users.erase"))) { await clearPanelPending(env,userId); await sendMessage(env,msg.chat.id,"لم تعد لديك صلاحية مسح الذاكرة."); return true; }
   const value=String(msg.text||"").trim();
+  if(pending.type==="subscription_add") {
+    try {
+      const parsed=parseSubscriptionInput(value);
+      const info=await tg(env,"getChat",{chat_id:parsed.chat});
+      const me=await tg(env,"getMe",{});
+      const botMember=await tg(env,"getChatMember",{chat_id:info.id,user_id:me.id});
+      if(!["administrator","creator"].includes(botMember?.status)) throw new Error("يجب ترقية البوت إلى مشرف في القناة أو المجموعة حتى يستطيع التحقق من اشتراك الأعضاء.");
+      let invite=parsed.invite_link;
+      if(!info.username && !invite) {
+        try { const inviteResult=await tg(env,"createChatInviteLink",{chat_id:info.id}); invite=inviteResult?.invite_link||null; if(!invite) throw new Error("تعذر إنشاء رابط دعوة."); }
+        catch(_) { throw new Error("هذه جهة خاصة. أرسل رابط دعوة صالحاً، أو امنح البوت صلاحية إنشاء روابط الدعوة."); }
+      }
+      await addSubscriptionChat(env,Promise.resolve(info),invite);
+      await clearPanelPending(env,userId);
+      await sendMessage(env,msg.chat.id,`تمت إضافة ${safeString(info.title||info.username||info.id,100)} إلى الاشتراك الإجباري.`);
+      await sendMessage(env,msg.chat.id,"افتح لوحة الإدارة ثم مركز التواصل ثم الاشتراك لمراجعة القائمة.");
+    } catch(error) { await sendMessage(env,msg.chat.id,safeString(error?.message||error,500)); }
+    return true;
+  }
+  if(pending.type==="emoji_import") {
+    try {
+      const result=await importCustomEmojiPack(env,tg,value);
+      await clearPanelPending(env,userId);
+      await sendMessage(env,msg.chat.id,`تم استيراد الحزمة ${safeString(result.title,100)} بنجاح. عدد الرموز: ${result.count}.`);
+    } catch(error) { await sendMessage(env,msg.chat.id,safeString(error?.message||error,500)); }
+    return true;
+  }
   if(pending.type==="broadcast") {
     const photo=Array.isArray(msg.photo)&&msg.photo.length?msg.photo[msg.photo.length-1]:null;
-    const rawContent=photo?String(msg.caption||""):value;
-    if(!photo&&(!rawContent||rawContent.startsWith("/"))) { await sendMessage(env,msg.chat.id,"أرسل نصاً أو صورة مع وصف اختياري."); return true; }
+    const video=msg.video||null;
+    const document=msg.document||null;
+    const media=photo||video||document;
+    const rawContent=media?String(msg.caption||""):String(msg.text||"");
+    if(!media&&(!rawContent||rawContent.startsWith("/"))) { await sendMessage(env,msg.chat.id,"أرسل نصاً أو صورة أو فيديو أو مستنداً مع وصف اختياري."); return true; }
     let parsedContent;
     try { parsedContent=parseBroadcastButtons(rawContent); }
     catch(error) { await sendMessage(env,msg.chat.id,safeString(error.message,500)); return true; }
-    if(!photo&&!parsedContent.text) { await sendMessage(env,msg.chat.id,"نص الإعلان لا يمكن أن يكون فارغاً. أرسل نصاً ثم الأزرار الاختيارية."); return true; }
-    const preview=photo?{target:pending.target,photo_file_id:photo.file_id,caption:safeString(parsedContent.text,900),inline_keyboard:parsedContent.inline_keyboard}:{target:pending.target,text:safeString(parsedContent.text,4000),inline_keyboard:parsedContent.inline_keyboard};
+    if(!media&&!parsedContent.text) { await sendMessage(env,msg.chat.id,"نص الإعلان لا يمكن أن يكون فارغاً. أرسل نصاً ثم الأزرار الاختيارية."); return true; }
+    const rawEntities=media?(msg.caption_entities||[]):(msg.entities||[]);
+    const slicedEntities=sliceEntitiesForText(rawContent,parsedContent.text,rawEntities);
+    const transformed=applyCustomEmojiPlaceholders(parsedContent.text,slicedEntities);
+    const preview=media?{target:pending.target,...(photo?{photo_file_id:photo.file_id}:video?{video_file_id:video.file_id}:{document_file_id:document.file_id}),caption:safeString(transformed.text,900),caption_entities:transformed.entities,inline_keyboard:parsedContent.inline_keyboard}:{target:pending.target,text:safeString(transformed.text,4000),entities:transformed.entities,inline_keyboard:parsedContent.inline_keyboard};
     await env.DB.prepare(`INSERT INTO system_daki_state(system_scope,state_key,state_value,updated_at) VALUES('bot',?,?,CURRENT_TIMESTAMP) ON CONFLICT(system_scope,state_key) DO UPDATE SET state_value=excluded.state_value,updated_at=CURRENT_TIMESTAMP`).bind(`broadcast_preview:${userId}`,JSON.stringify(preview)).run();
     await clearPanelPending(env,userId);
     if(pending.prompt_message_id) await tg(env,"deleteMessage",{chat_id:msg.chat.id,message_id:pending.prompt_message_id}).catch(()=>{});
     const previewRows=[...(preview.inline_keyboard||[]),[{text:"إرسال",callback_data:"panel:broadcast:confirm"},{text:"إلغاء",callback_data:"panel:broadcast:cancel"}]];
     const keyboard={inline_keyboard:previewRows};
-    const previewText=photo ? safeString(preview.caption||"",1024) : safeString(preview.text||"",4000);
-    if(photo) await tg(env,"sendPhoto",{chat_id:msg.chat.id,photo:preview.photo_file_id,caption:safeString(previewText,1024),reply_markup:keyboard});
-    else await sendMessage(env,msg.chat.id,previewText,{reply_markup:keyboard});
+    const previewText=media ? safeString(preview.caption||"",1024) : safeString(preview.text||"",4000);
+    const previewMediaPayload={chat_id:msg.chat.id,caption:previewText,...(preview.caption_entities?.length?{caption_entities:preview.caption_entities}:{}),reply_markup:keyboard};
+    if(preview.photo_file_id) await tg(env,"sendPhoto",{...previewMediaPayload,photo:preview.photo_file_id});
+    else if(preview.video_file_id) await tg(env,"sendVideo",{...previewMediaPayload,video:preview.video_file_id});
+    else if(preview.document_file_id) await tg(env,"sendDocument",{...previewMediaPayload,document:preview.document_file_id});
+    else await sendMessage(env,msg.chat.id,previewText,{...(preview.entities?.length?{entities:preview.entities}:{}),reply_markup:keyboard});
     return true;
   }
   if(!value||value.startsWith("/")) { await sendMessage(env,msg.chat.id,"أرسل النص المطلوب دون أمر."); return true; }
@@ -1214,6 +1331,14 @@ async function processPanelPending(env,msg) {
     case "subscription_text": await setSetting(env,"subscription_text",safeString(value,1500),userId); out="تم تحديث رسالة الاشتراك."; break;
     case "subscription_channel": await setSetting(env,"subscription_channel",safeString(value,100),userId); out="تم حفظ القناة. أرسل رابط القناة إذا كانت خاصة أو لا يمكن تكوين رابطها تلقائياً."; break;
     case "subscription_url": await setSetting(env,"subscription_url",safeString(value,500),userId); out="تم حفظ رابط القناة."; break;
+    case "emoji_default_release": case "emoji_default_outage": case "emoji_default_recovery": {
+      if(userId!==OWNER_ID) { out="هذا الإعداد متاح للمالك الرئيسي فقط."; break; }
+      if(value.toLowerCase()==="none") { await setSetting(env,`custom_emoji_default_${pending.type.replace("emoji_default_","")}`,"",userId); out="تم إلغاء الرمز الافتراضي."; break; }
+      if(!/^\d{1,20}$/.test(value)) { out="أرسل custom_emoji_id رقمياً فقط، أو اكتب none لإلغاء الرمز."; break; }
+      const found=await env.DB.prepare("SELECT emoji_id FROM system_bot_custom_emojis WHERE emoji_id=?").bind(value).first();
+      if(!found) { out="هذا المعرّف غير موجود في مكتبة Premium Emoji. استورد الحزمة أولاً."; break; }
+      await setSetting(env,`custom_emoji_default_${pending.type.replace("emoji_default_","")}`,value,userId); out="تم حفظ الرمز الافتراضي."; break;
+    }
     case "addadmin": case "removeadmin": {
       let target=value;
       if(target.startsWith("@")) { const found=await findUserProfileByUsername(env,"bot",target); target=found?.telegram_user_id||""; }
@@ -1493,8 +1618,8 @@ async function handlePanelCallback(env,query,data) {
     return true;
   }
   if(data==="panel:home") { await renderPanel(env,query,"home"); return true; }
-  if(data.startsWith("panel:input:")) { const type=data.slice("panel:input:".length); if((type==="addadmin"||type==="removeadmin"||type==="role_target")&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"إدارة المشرفين والرتب متاحة للمالك الرئيسي فقط."); return true; } if(type==="clearmemory"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"users.erase"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية مسح ذاكرة المستخدمين."); return true; } if(type.startsWith("welcome_text")&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"instructions.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل رسائل الترحيب."); return true; } if(["subscription_text","subscription_channel","subscription_url"].includes(type)&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل إعدادات الاشتراك."); return true; } if(type==="bot_name"&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"تغيير هوية البوت متاح للمالك الرئيسي فقط."); return true; } if(type==="custom_command"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"commands.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الأوامر."); return true; } await setPanelPending(env,actor,{type:type==="custom_command"?"custom_command_name":type}); const prompts={bot_name:"أرسل الاسم الجديد للبوت.",welcome_text:"أرسل رسالة الترحيب العربية الجديدة. استخدم {name} لاسم المستخدم.",welcome_text_ar:"أرسل رسالة الترحيب العربية. استخدم {name} لاسم المستخدم.",welcome_text_en:"Send the English welcome message. Use {name} for the user name.",welcome_text_de:"Sende die deutsche Begrüßung. Verwende {name} für den Namen.",welcome_text_fr:"Envoyez le message d'accueil français. Utilisez {name} pour le nom.",welcome_text_es:"Envía el mensaje de bienvenida en español. Usa {name} para el nombre.",welcome_text_tr:"Türkçe karşılama mesajını gönder. İsim için {name} kullan.",welcome_text_pt:"Envie a mensagem de boas-vindas em português. Use {name} para o nome.",welcome_text_it:"Invia il messaggio di benvenuto in italiano. Usa {name} per il nome.",welcome_text_ru:"Отправьте приветствие на русском. Используйте {name} для имени.",welcome_text_zh:"发送中文欢迎消息。使用 {name} 表示用户姓名。",welcome_text_fa:"پیام خوشامد فارسی را ارسال کنید. از {name} برای نام استفاده کنید.",welcome_text_uk:"Надішліть українське привітання. Використовуйте {name} для імені.",welcome_text_ja:"日本語の歓迎メッセージを送信してください。名前には {name} を使用します。",welcome_text_hi:"हिंदी स्वागत संदेश भेजें। नाम के लिए {name} का उपयोग करें।",welcome_text_id:"Kirim pesan sambutan bahasa Indonesia. Gunakan {name} untuk nama.",addadmin:"أرسل ID أو username لإضافة الأدمن.",removeadmin:"أرسل ID أو username لإزالة الأدمن.",clearmemory:"أرسل ID أو username المستخدم لمسح ذاكرته.",role_target:"أرسل Telegram ID للمستخدم الذي تريد تعيين رتبة له.",custom_command:"أرسل اسم الأمر فقط دون /، وسأكمل معك بقية الخطوات.",subscription_text:"أرسل رسالة الاشتراك الإجباري.",subscription_channel:"أرسل @username أو ID القناة.",subscription_url:"أرسل رابط القناة."}; await editPanelMessage(env,query,prompts[type]||"أرسل القيمة المطلوبة.",markup([])); return true; }
-  if(data.startsWith("panel:broadcast:")) { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"broadcast.send"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية الإذاعة."); return true; } const target=data.slice("panel:broadcast:".length); const panelChat=query.message.chat.id, panelMessage=query.message.message_id; if(target==="cancel") { await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await clearPanelPending(env,actor); await editBroadcastMessage(env,query.message,panelText("تم إلغاء الإذاعة","لم يتم إرسال الإعلان."),{inline_keyboard:[]}); return true; } if(target==="confirm") { const row=await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).first(); if(!row) { await editPanelMessage(env,query,panelText("لا توجد إذاعة معلقة","لم يتم العثور على معاينة للإرسال."),markup([])); return true; } const preview=JSON.parse(row.state_value); await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await editBroadcastMessage(env,query.message,panelText("بدأت الإذاعة","المستهدف: جارٍ الحساب","تم تجهيز الإرسال.",["نجح: 0","فشل: 0"]),{inline_keyboard:[]}); const result=await broadcastSend(env,actor,preview.target,preview,async p=>editBroadcastMessage(env,query.message,panelText("جاري الإذاعة",`المستهدف: ${p.total}`,`تمت المعالجة: ${p.completed}/${p.total}`,[`نجح: ${p.sent}`,`فشل: ${p.failed}`]),{inline_keyboard:[]}).catch(()=>{})); await audit(env,actor,"broadcast",preview.target,"",JSON.stringify(result)); await editBroadcastMessage(env,query.message,panelText("انتهت الإذاعة",`المستهدف: ${result.total}`,`نجح: ${result.sent}`,[`فشل: ${result.failed}`]),{inline_keyboard:[]}); return true; } const prompt=await sendMessage(env,panelChat,panelText("إعداد الإعلان",`الجمهور: ${target==="private"?"الخاص":target==="groups"?"المجموعات":"الجميع"}`,"أرسل نص الإعلان أو صورة مع وصف اختياري. لإضافة أزرار روابط، أضف سطراً ---BUTTONS--- ثم كل زر في سطر بصيغة: اسم الزر: https://example.com. ستبقى لوحة الإذاعة الأصلية مفتوحة."),{reply_markup:{inline_keyboard:[[{text:"إلغاء",callback_data:"panel:broadcast:cancel"}]]}}); await setPanelPending(env,actor,{type:"broadcast",target,panel_chat_id:panelChat,panel_message_id:panelMessage,prompt_message_id:prompt?.message_id||null}); return true; }
+  if(data.startsWith("panel:input:")) { const type=data.slice("panel:input:".length); if((type==="addadmin"||type==="removeadmin"||type==="role_target")&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"إدارة المشرفين والرتب متاحة للمالك الرئيسي فقط."); return true; } if(type==="clearmemory"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"users.erase"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية مسح ذاكرة المستخدمين."); return true; } if(type.startsWith("welcome_text")&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"instructions.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل رسائل الترحيب."); return true; } if(["subscription_text","subscription_channel","subscription_url","subscription_add"].includes(type)&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل إعدادات الاشتراك."); return true; } if(type==="bot_name"&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"تغيير هوية البوت متاح للمالك الرئيسي فقط."); return true; } if(type==="custom_command"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"commands.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الأوامر."); return true; } await setPanelPending(env,actor,{type:type==="custom_command"?"custom_command_name":type}); const prompts={bot_name:"أرسل الاسم الجديد للبوت.",welcome_text:"أرسل رسالة الترحيب العربية الجديدة. استخدم {name} لاسم المستخدم.",welcome_text_ar:"أرسل رسالة الترحيب العربية. استخدم {name} لاسم المستخدم.",welcome_text_en:"Send the English welcome message. Use {name} for the user name.",welcome_text_de:"Sende die deutsche Begrüßung. Verwende {name} für den Namen.",welcome_text_fr:"Envoyez le message d'accueil français. Utilisez {name} pour le nom.",welcome_text_es:"Envía el mensaje de bienvenida en español. Usa {name} para el nombre.",welcome_text_tr:"Türkçe karşılama mesajını gönder. İsim için {name} kullan.",welcome_text_pt:"Envie a mensagem de boas-vindas em português. Use {name} para o nome.",welcome_text_it:"Invia il messaggio di benvenuto in italiano. Usa {name} per il nome.",welcome_text_ru:"Отправьте приветствие на русском. Используйте {name} для имени.",welcome_text_zh:"发送中文欢迎消息。使用 {name} 表示用户姓名。",welcome_text_fa:"پیام خوشامد فارسی را ارسال کنید. از {name} برای نام استفاده کنید.",welcome_text_uk:"Надішліть українське привітання. Використовуйте {name} для імені.",welcome_text_ja:"日本語の歓迎メッセージを送信してください。名前には {name} を使用します。",welcome_text_hi:"हिंदी स्वागत संदेश भेजें। नाम के लिए {name} का उपयोग करें।",welcome_text_id:"Kirim pesan sambutan bahasa Indonesia. Gunakan {name} untuk nama.",addadmin:"أرسل ID أو username لإضافة الأدمن.",removeadmin:"أرسل ID أو username لإزالة الأدمن.",clearmemory:"أرسل ID أو username المستخدم لمسح ذاكرته.",role_target:"أرسل Telegram ID للمستخدم الذي تريد تعيين رتبة له.",custom_command:"أرسل اسم الأمر فقط دون /، وسأكمل معك بقية الخطوات.",subscription_text:"أرسل رسالة الاشتراك الإجباري.",subscription_channel:"أرسل @username أو ID القناة.",subscription_url:"أرسل رابط القناة.",subscription_add:"أرسل @username أو ID يبدأ بـ -100، ويمكن إضافة رابط الدعوة الخاصة بعد مسافة.",emoji_default_release:"أرسل custom_emoji_id الافتراضي لإعلانات التحديث.",emoji_default_outage:"أرسل custom_emoji_id الافتراضي لإشعار التعطل.",emoji_default_recovery:"أرسل custom_emoji_id الافتراضي لإشعار عودة الخدمة."}; await editPanelMessage(env,query,prompts[type]||"أرسل القيمة المطلوبة.",markup([])); return true; }
+  if(data.startsWith("panel:broadcast:")) { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"broadcast.send"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية الإذاعة."); return true; } const target=data.slice("panel:broadcast:".length); const panelChat=query.message.chat.id, panelMessage=query.message.message_id; if(target==="cancel") { await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await clearPanelPending(env,actor); await editBroadcastMessage(env,query.message,panelText("تم إلغاء الإذاعة","لم يتم إرسال الإعلان."),{inline_keyboard:[]}); return true; } if(target==="confirm") { const row=await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).first(); if(!row) { await editPanelMessage(env,query,panelText("لا توجد إذاعة معلقة","لم يتم العثور على معاينة للإرسال."),markup([])); return true; } const preview=JSON.parse(row.state_value); await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await editBroadcastMessage(env,query.message,panelText("بدأت الإذاعة","المستهدف: جارٍ الحساب","تم تجهيز الإرسال.",["نجح: 0","فشل: 0"]),{inline_keyboard:[]}); const result=await broadcastSend(env,actor,preview.target,preview,async p=>editBroadcastMessage(env,query.message,panelText("جاري الإذاعة",`المستهدف: ${p.total}`,`تمت المعالجة: ${p.completed}/${p.total}`,[`نجح: ${p.sent}`,`فشل: ${p.failed}`]),{inline_keyboard:[]}).catch(()=>{})); await audit(env,actor,"broadcast",preview.target,"",JSON.stringify(result)); await editBroadcastMessage(env,query.message,panelText("انتهت الإذاعة",`المستهدف: ${result.total}`,`نجح: ${result.sent}`,[`فشل: ${result.failed}`]),{inline_keyboard:[]}); return true; } const prompt=await sendMessage(env,panelChat,panelText("إعداد الإعلان",`الجمهور: ${target==="private"?"الخاص":target==="groups"?"المجموعات":"الجميع"}`,"أرسل نص الإعلان أو صورة أو فيديو أو مستنداً مع وصف اختياري. لإضافة أزرار روابط، أضف سطراً ---BUTTONS--- ثم كل زر في سطر بصيغة: اسم الزر: https://example.com. ستبقى لوحة الإذاعة الأصلية مفتوحة."),{reply_markup:{inline_keyboard:[[{text:"إلغاء",callback_data:"panel:broadcast:cancel"}]]}}); await setPanelPending(env,actor,{type:"broadcast",target,panel_chat_id:panelChat,panel_message_id:panelMessage,prompt_message_id:prompt?.message_id||null}); return true; }
   if(data==="panel:ban:add" || data==="panel:ban:remove") {
     if(actor!==OWNER_ID && !(await hasPermission(env,actor,"users.ban"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الحظر."); return true; }
     const type=data.endsWith(":add")?"banuser":"unbanuser";
@@ -1616,7 +1741,62 @@ async function handlePanelCallback(env,query,data) {
     }
     return true;
   }
-  if(data==="panel:subscription:toggle") { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تغيير إعداد الاشتراك."); return true; } const enabled=await getSetting(env,"subscription_enabled","0"); if(enabled!=="1" && !(await getSetting(env,"subscription_channel",""))) { await sendMessage(env,query.message.chat.id,"عيّن القناة أولاً قبل تفعيل الاشتراك الإجباري."); await renderPanel(env,query,"subscription"); return true; } await setSetting(env,"subscription_enabled",enabled==="1"?"0":"1",actor); await renderPanel(env,query,"subscription"); return true; }
+  if(data==="panel:subscription:add") {
+    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إضافة جهات الاشتراك متاحة للمالك فقط."); return true; }
+    await setPanelPending(env,actor,{type:"subscription_add"});
+    await editPanelMessage(env,query,panelText("إضافة جهة اشتراك","قناة أو مجموعة","أرسل @username للقنوات العامة أو ID يبدأ بـ -100 للجهات الخاصة. يمكن إضافة رابط الدعوة بعد المعرّف."),markup([])); return true;
+  }
+  if(data.startsWith("panel:subscription:del:")) {
+    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"الحذف متاح للمالك فقط."); return true; }
+    const currentChats=await listSubscriptionChats(env);
+    if(currentChats.length<=1 && await getSetting(env,"subscription_enabled","0")==="1") {
+      await answerCallback(env,query.id,"أوقف الاشتراك الإجباري أولاً قبل حذف آخر جهة مطلوبة."); return true;
+    }
+    await deleteSubscriptionChat(env,Number(data.slice("panel:subscription:del:".length)));
+    await renderPanel(env,query,"subscription"); return true;
+  }
+  if(data.startsWith("panel:emoji:default:")) {
+    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"هذا الإعداد متاح للمالك فقط."); return true; }
+    const kind=data.slice("panel:emoji:default:".length);
+    if(!["release","outage","recovery"].includes(kind)) return true;
+    await setPanelPending(env,actor,{type:`emoji_default_${kind}`});
+    await editPanelMessage(env,query,panelText("تعيين الرمز الافتراضي",kind,"أرسل custom_emoji_id من المكتبة. أرسل none لإلغاء الرمز الافتراضي."),markup([])); return true;
+  }
+  if(data.startsWith("panel:emoji:fav:")) {
+    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
+    await toggleCustomEmojiFavorite(env,data.slice("panel:emoji:fav:".length));
+    const rows=await searchCustomEmojis(env,"",20);
+    const body=rows.map((e,i)=>`${i+1}. ${e.emoji} — ${e.emoji_id}${e.is_favorite?" ★":""}`).join("\n")||"المكتبة فارغة.";
+    const buttons=rows.map(e=>[{text:`${e.is_favorite?"إزالة المفضلة":"إضافة للمفضلة"}: ${e.emoji}`,callback_data:`panel:emoji:fav:${e.emoji_id}`}]);
+    buttons.push([{text:"رجوع",callback_data:"panel:emoji"}]);
+    await editPanelMessage(env,query,panelText("الرموز المحفوظة","Premium Custom Emoji",body),markup(buttons)); return true;
+  }
+  if(data==="panel:emoji:import") {
+    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
+    await setPanelPending(env,actor,{type:"emoji_import"});
+    await editPanelMessage(env,query,panelText("استيراد حزمة Premium Emoji","رابط Telegram","أرسل رابطاً بصيغة https://t.me/addemoji/PackName. سيتم التحقق من نوع الحزمة عبر Telegram."),markup([])); return true;
+  }
+  if(data==="panel:emoji:defaults") {
+    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
+    const results=await Promise.allSettled(DEFAULT_CUSTOM_EMOJI_PACK_URLS.map(link=>importCustomEmojiPack(env,tg,link)));
+    const ok=results.filter(result=>result.status==="fulfilled").length;
+    const failed=results.flatMap((result,index)=>result.status==="rejected"?[`${DEFAULT_CUSTOM_EMOJI_PACK_URLS[index].split("/").pop()}: ${safeString(result.reason?.message||result.reason,100)}`]:[]);
+    await sendMessage(env,query.message.chat.id,`اكتمل استيراد الحزم: ${ok}/${DEFAULT_CUSTOM_EMOJI_PACK_URLS.length}.`+(failed.length?`\nتعذر استيراد:\n${failed.join("\n")}`:""));
+    await renderPanel(env,query,"emoji"); return true;
+  }
+  if(data==="panel:emoji:list") {
+    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
+    const rows=await searchCustomEmojis(env,"",20);
+    const body=rows.map((e,i)=>`${i+1}. ${e.emoji} — ${e.emoji_id}${e.is_favorite?" ★":""}`).join("\n")||"المكتبة فارغة.";
+    const buttons=rows.map(e=>[{text:`${e.is_favorite?"إزالة المفضلة":"إضافة للمفضلة"}: ${e.emoji}`,callback_data:`panel:emoji:fav:${e.emoji_id}`}]);
+    buttons.push([{text:"رجوع",callback_data:"panel:emoji"}]);
+    await editPanelMessage(env,query,panelText("الرموز المحفوظة","Premium Custom Emoji",body),markup(buttons)); return true;
+  }
+  if(data.startsWith("panel:emoji:delete:")) {
+    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"الحذف متاح للمالك فقط."); return true; }
+    await removeCustomEmojiPack(env,data.slice("panel:emoji:delete:".length)); await renderPanel(env,query,"emoji"); return true;
+  }
+  if(data==="panel:subscription:toggle") { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تغيير إعداد الاشتراك."); return true; } const enabled=await getSetting(env,"subscription_enabled","0"); if(enabled!=="1" && (await ensureLegacySubscriptionImported(env)).length===0) { await sendMessage(env,query.message.chat.id,"أضف قناة أو مجموعة واحدة على الأقل قبل تفعيل الاشتراك الإجباري."); await renderPanel(env,query,"subscription"); return true; } await setSetting(env,"subscription_enabled",enabled==="1"?"0":"1",actor); await renderPanel(env,query,"subscription"); return true; }
   if(data==="panel:subscription:notify") { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تغيير إعداد الاشتراك."); return true; } const enabled=await getSetting(env,"subscription_notify","0"); await setSetting(env,"subscription_notify",enabled==="1"?"0":"1",actor); await renderPanel(env,query,"subscription"); return true; }
   if(data==="panel:settings:joinnotify") { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تغيير الإعدادات."); return true; } const enabled=await getSetting(env,"join_notify","1"); await setSetting(env,"join_notify",enabled==="1"?"0":"1",actor); await renderPanel(env,query,"settings"); return true; }
   if(data==="panel:settings:model") { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"ai.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تغيير النموذج."); return true; } await renderPanel(env,query,"settings:model"); return true; }
@@ -1834,9 +2014,22 @@ async function handleCallback(env, query) {
   }
   if (data === "subscription:check") {
     const userId=String(query.from?.id||"");
-    const channel=await getSetting(env,"subscription_channel","");
-    if(!channel) { await answerCallback(env,query.id,"لم يتم تعيين القناة بعد."); return; }
-    try { const member=await tg(env,"getChatMember",{chat_id:channel,user_id:Number(userId)}); const subscribed=["member","administrator","creator"].includes(member?.status) || (member?.status==="restricted" && member?.is_member===true); if(subscribed) { await answerCallback(env,query.id,"تم التحقق من الاشتراك."); try { await tg(env,"deleteMessage",{chat_id:chatId,message_id:message.message_id}); } catch(_){} const fakeMsg={chat:message.chat,from:query.from}; await getConversation(env,conversationKey(chatId,"",userId,false),chatId,userId,"","private"); const wasWelcomed=await hasWelcomed(env,chatId,userId,""); if(!wasWelcomed) await notifyNewUser(env,query.from); await markWelcomed(env,chatId,userId,""); await sendWelcome(env,fakeMsg,false); } else await answerCallback(env,query.id,"لم يظهر اشتراكك بعد."); } catch(e) { await answerCallback(env,query.id,"تعذر التحقق. تأكد من القناة."); } return;
+    const sub=await checkBotSubscription(env,userId);
+    if(sub.ok) {
+      await answerCallback(env,query.id,"تم التحقق من الاشتراك في جميع الجهات.");
+      try { await tg(env,"deleteMessage",{chat_id:chatId,message_id:message.message_id}); } catch(_) {}
+      const fakeMsg={chat:message.chat,from:query.from};
+      await getConversation(env,conversationKey(chatId,"",userId,false),chatId,userId,"","private");
+      const wasWelcomed=await hasWelcomed(env,chatId,userId,"");
+      if(!wasWelcomed) await notifyNewUser(env,query.from);
+      await markWelcomed(env,chatId,userId,"");
+      await sendWelcome(env,fakeMsg,false);
+    } else {
+      await answerCallback(env,query.id,`لم يكتمل الاشتراك بعد. الجهات المتبقية: ${sub.missing.length}`,true);
+      const { subscriptionKeyboard }=await import("./subscription.js");
+      await tg(env,"editMessageReplyMarkup",{chat_id:chatId,message_id:message.message_id,reply_markup:subscriptionKeyboard(sub.missing)}).catch(()=>{});
+    }
+    return;
   }
   if (data === "user:pause" || data === "user:resume") {
     if (!message || !chatId || !message.message_id || !query?.from) {
@@ -2011,10 +2204,11 @@ async function handleBotBlockUpdate(env, update) {
 
 async function handleSubscriptionMemberUpdate(env,update) {
   if(await getSetting(env,"subscription_notify","0")!=="1") return;
-  const channel=String(await getSetting(env,"subscription_channel","")||"");
   const chat=update?.chat_member?.chat;
   const member=update?.chat_member;
-  if(!channel || !chat || !member || (String(chat.id)!==channel && String(chat.username||"")!==channel.replace(/^@/,""))) return;
+  if(!chat || !member) return;
+  const requiredChats=await ensureLegacySubscriptionImported(env);
+  if(!requiredChats.some(item=>String(item.chat_id)===String(chat.id) || (item.username && String(item.username)===String(chat.username||"")))) return;
   const oldStatus=member.old_chat_member?.status;
   const newStatus=member.new_chat_member?.status;
   const active=["member","administrator","creator"].includes(newStatus)||(newStatus==="restricted"&&member.new_chat_member?.is_member===true);
