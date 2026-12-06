@@ -31,7 +31,7 @@ import { CHALLENGE_START_JPG_BASE64 } from "../shared/challenge-art.js";
 
 /*
  * DAKI Telegram Business + Group Assistant
- * Version: 3.1.4
+ * Version: 3.1.5
  * Cloudflare Worker bindings:
  *   AI  - Workers AI
  *   DB  - D1 database (daki-db)
