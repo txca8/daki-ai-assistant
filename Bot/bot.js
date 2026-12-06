@@ -29,7 +29,6 @@ import { listWorkerDeployments, rollbackWorkerVersion, getWorkerSchedules, updat
 import { ensureAdditionalSchemaOnce } from "../shared/system-schema.js";
 import { CHALLENGE_START_JPG_BASE64 } from "../shared/challenge-art.js";
 import { parseSubscriptionInput, listSubscriptionChats, addSubscriptionChat, deleteSubscriptionChat, checkAllSubscriptions, subscriptionKeyboard } from "./subscription.js";
-import { DEFAULT_CUSTOM_EMOJI_PACK_URLS, importCustomEmojiPack, listCustomEmojiPacks, listCustomEmojisInPack, removeCustomEmojiPack, searchCustomEmojis, toggleCustomEmojiFavorite, updateCustomEmojiKeywords, applyCustomEmojiPlaceholders, sliceEntitiesForText, customEmojiPlaceholdersToHtml } from "./custom-emoji.js";
 
 /*
  * DAKI Telegram Business + Group Assistant
@@ -157,31 +156,14 @@ async function sendChallengeCover(env, chatId, caption, imageBase64) {
   for(let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
   const form=new FormData(); form.append("chat_id",String(chatId));
   form.append("photo",new Blob([bytes],{type:"image/jpeg"}),"daki-challenge-start.jpg");
-  const captionText=String(caption ?? "");
-  if(/<\/?[a-z][^>]*>/i.test(captionText)) {
-    form.append("caption",customEmojiPlaceholdersToHtml(captionText));
-    form.append("parse_mode","HTML");
-  } else {
-    const preparedCaption=applyCustomEmojiPlaceholders(captionText);
-    form.append("caption",preparedCaption.text);
-    if(preparedCaption.entities.length) form.append("caption_entities",JSON.stringify(preparedCaption.entities));
-  }
+  form.append("caption",String(caption ?? ""));
   const response=await fetch(TELEGRAM_API(env.TELEGRAM_BOT_TOKEN,"sendPhoto"),{method:"POST",body:form});
   const data=await response.json().catch(()=>({}));
   if(!response.ok||!data.ok) throw new Error(data.description||`Telegram sendPhoto failed: ${response.status}`);
   return data.result;
 }
 async function sendMessage(env, chatId, message, options = {}) {
-  const sourceText=safeString(message, MAX_TELEGRAM_TEXT);
-  const htmlMode=String(options.parse_mode||"").toUpperCase()==="HTML";
-  const prepared=htmlMode?{text:customEmojiPlaceholdersToHtml(sourceText),entities:[]}:applyCustomEmojiPlaceholders(sourceText,options.entities||[]);
-  const payload = {
-    chat_id: chatId,
-    text: prepared.text,
-    ...options,
-    ...(prepared.entities.length?{entities:prepared.entities}:{}),
-  };
-  return tg(env, "sendMessage", payload);
+  return tg(env, "sendMessage", { chat_id: chatId, text: safeString(message, MAX_TELEGRAM_TEXT), ...options });
 }
 async function sendPanelImage(env, chatId, caption, keyboard, imageBase64, filename, extraOptions={}) {
   if(!env.TELEGRAM_BOT_TOKEN) throw new Error("Missing TELEGRAM_BOT_TOKEN secret");
@@ -210,20 +192,6 @@ const BOT_ONLY_SCHEMA = [
     username TEXT, invite_link TEXT, chat_type TEXT NOT NULL DEFAULT 'channel', added_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_bot_subscription_chats_added ON system_bot_subscription_chats(added_at,id)`,
-  `CREATE TABLE IF NOT EXISTS system_bot_emoji_packs (
-    set_name TEXT PRIMARY KEY, title TEXT NOT NULL, emoji_count INTEGER NOT NULL DEFAULT 0,
-    added_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS system_bot_custom_emojis (
-    emoji_id TEXT PRIMARY KEY, set_name TEXT NOT NULL, emoji TEXT NOT NULL DEFAULT '',
-    sticker_file_id TEXT NOT NULL DEFAULT '', keywords TEXT NOT NULL DEFAULT '',
-    is_favorite INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL,
-    FOREIGN KEY(set_name) REFERENCES system_bot_emoji_packs(set_name) ON DELETE CASCADE
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_bot_custom_emojis_pack ON system_bot_custom_emojis(set_name,emoji_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_bot_custom_emojis_favorite ON system_bot_custom_emojis(is_favorite,emoji_id)`,
-
-
   `CREATE TABLE IF NOT EXISTS system_group_instruction_archive (
     id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, instruction TEXT NOT NULL,
     created_by TEXT, deleted_by TEXT, archived_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -634,7 +602,7 @@ function panelBackTarget(section = "home") {
     communication: "home", community: "home", ai: "home", security: "home",
     monitoring: "home", trace: "monitoring", data: "home", tasks: "home", development: "home",
     alerts: "communication", ads: "communication", broadcast: "communication",
-    welcome: "communication", subscription: "communication", emoji: "communication",
+    welcome: "communication", subscription: "communication",
     stats: "community", blocked: "community",
     "ai:manage": "ai", providers: "ai", usage: "ai",
     roles: "security", memory: "security", emergency: "security", settings: "security", "settings:model": "security", identity: "security",
@@ -721,6 +689,16 @@ async function groupAdmin(env, chatId, userId) {
   } catch(_) { return false; }
 }
 function modelLabel(model) { return model.includes("gemma") ? "Gemma" : model.includes("llama") ? "Llama 3.3" : model; }
+function sliceEntitiesForText(sourceText, extractedText, sourceEntities = []) {
+  const source=String(sourceText ?? ""), target=String(extractedText ?? "");
+  if(!target) return [];
+  const start=source.indexOf(target);
+  if(start<0) return [];
+  const end=start+target.length;
+  return (Array.isArray(sourceEntities)?sourceEntities:[])
+    .filter(entity=>Number.isFinite(Number(entity?.offset)) && Number.isFinite(Number(entity?.length)) && Number(entity.offset)>=start && Number(entity.offset)+Number(entity.length)<=end)
+    .map(entity=>({...entity,offset:Number(entity.offset)-start}));
+}
 async function renderPanel(env,query,section="home") {
   const markup = rows => panelMarkup(rows, section);
   if (section === "home") {
@@ -737,7 +715,7 @@ async function renderPanel(env,query,section="home") {
     }
   }
   const groupedSections = {
-    communication: { title:"مركز التواصل", desc:"إرسال الإعلانات وإدارة التنبيهات ورسائل الترحيب والاشتراك.", rows:[[ {text:"الإذاعة",callback_data:"panel:broadcast"},{text:"التنبيهات",callback_data:"panel:alerts"} ],[{text:"مركز الإعلانات",callback_data:"panel:ads"}],[{text:"رسائل الترحيب",callback_data:"panel:welcome"},{text:"الاشتراك",callback_data:"panel:subscription"}],[{text:"مكتبة Premium Emoji",callback_data:"panel:emoji"}]] },
+    communication: { title:"مركز التواصل", desc:"إرسال الإعلانات وإدارة التنبيهات ورسائل الترحيب والاشتراك.", rows:[[ {text:"الإذاعة",callback_data:"panel:broadcast"},{text:"التنبيهات",callback_data:"panel:alerts"} ],[{text:"مركز الإعلانات",callback_data:"panel:ads"}],[{text:"رسائل الترحيب",callback_data:"panel:welcome"},{text:"الاشتراك",callback_data:"panel:subscription"}]] },
     community: { title:"إدارة المجتمع", desc:"متابعة المستخدمين والمجموعات والإحصاءات وحالات الحظر.", rows:[[ {text:"المستخدمون",callback_data:"panel:stats:users"},{text:"المجموعات",callback_data:"panel:stats:groups"} ],[{text:"الإحصائيات",callback_data:"panel:stats"},{text:"إدارة الحظر",callback_data:"panel:blocked"}]] },
     ai: { title:"مركز الذكاء", desc:"تشغيل المساعد وإدارة النموذج ومراجعة المزودات والاستهلاك.", rows:[[ {text:"إدارة الذكاء",callback_data:"panel:ai:manage"},{text:"مراقبة المزودات",callback_data:"panel:providers"} ],[{text:"مصدر الاستهلاك",callback_data:"panel:usage"}]] },
     security: { title:"الأمان والصلاحيات", desc:"إدارة المشرفين والذاكرة والحماية والإعدادات العامة.", rows:[[ {text:"الصلاحيات",callback_data:"panel:roles"},{text:"إدارة الذاكرة",callback_data:"panel:memory"} ],[{text:"وضع الطوارئ",callback_data:"panel:emergency"},{text:"الإعدادات العامة",callback_data:"panel:settings"}]] },
@@ -876,20 +854,6 @@ async function renderPanel(env,query,section="home") {
     rows.push([{text:"تعيين رسالة الاشتراك",callback_data:"panel:input:subscription_text"}]);
     rows.push([{text:enabled==="1"?"إيقاف الاشتراك":"تفعيل الاشتراك",callback_data:"panel:subscription:toggle"},{text:(await getSetting(env,"subscription_notify","0"))==="1"?"إيقاف إشعار الاشتراك":"تشغيل إشعار الاشتراك",callback_data:"panel:subscription:notify"}]);
     return editPanelMessage(env,query,panelText("الاشتراك الإجباري","قنوات ومجموعات متعددة",`الحالة: ${enabled==="1"?"مفعّل":"متوقف"}`,[`عدد الجهات: ${chats.length}`,`رسالة الاشتراك: ${safeString(textValue,180)}`,...(lines.length?lines:["لم تتم إضافة أي جهة بعد."]) ]),markup(rows));
-  }
-  if (section === "emoji") {
-    const packs=await listCustomEmojiPacks(env);
-    const rows=[];
-    for (let index=0;index<Math.min(packs.length,18);index++) {
-      const pack=packs[index];
-      rows.push([{text:`${safeString(pack.title,38)} (${pack.emoji_count})`,callback_data:`panel:emoji:pack:${index}:0`}]);
-      rows.push([{text:`حذف الحزمة: ${safeString(pack.title,28)}`,callback_data:`panel:emoji:delete:${index}`}]);
-    }
-    rows.push([{text:"استيراد حزمة من رابط",callback_data:"panel:emoji:import"},{text:"استيراد الحزم التسع",callback_data:"panel:emoji:defaults"}]);
-    rows.push([{text:"عرض المفضلة",callback_data:"panel:emoji:list"}]);
-    rows.push([{text:"رمز إعلانات التحديث",callback_data:"panel:emoji:default:release"},{text:"رمز التعطل",callback_data:"panel:emoji:default:outage"}]);
-    rows.push([{text:"رمز عودة الخدمة",callback_data:"panel:emoji:default:recovery"}]);
-    return editPanelMessage(env,query,panelText("مكتبة Premium Emoji","الحزم المحفوظة",`عدد الحزم: ${packs.length}. اختر الحزمة لعرض الرموز المميزة الفعلية في صفحة معاينة مستقلة.`,packs.length?packs.slice(0,18).map(p=>`${p.title} — ${p.emoji_count} رمز`):["لم تُستورد أي حزمة بعد."]),markup(rows));
   }
   if (section === "stats") return editPanelMessage(env,query,panelText("الإحصائيات","بيانات الاستخدام","اختر نوع الإحصائية التي تريد عرضها."),markup([[{text:"المجموعات",callback_data:"panel:stats:groups"},{text:"المستخدمون",callback_data:"panel:stats:users"}]]));
   if (section === "settings") {
@@ -1289,14 +1253,6 @@ async function processPanelPending(env,msg) {
     } catch(error) { await sendMessage(env,msg.chat.id,safeString(error?.message||error,500)); }
     return true;
   }
-  if(pending.type==="emoji_import") {
-    try {
-      const result=await importCustomEmojiPack(env,tg,value);
-      await clearPanelPending(env,userId);
-      await sendMessage(env,msg.chat.id,`تم استيراد الحزمة ${safeString(result.title,100)} بنجاح. عدد الرموز: ${result.count}.`);
-    } catch(error) { await sendMessage(env,msg.chat.id,safeString(error?.message||error,500)); }
-    return true;
-  }
   if(pending.type==="broadcast") {
     const photo=Array.isArray(msg.photo)&&msg.photo.length?msg.photo[msg.photo.length-1]:null;
     const video=msg.video||null;
@@ -1310,8 +1266,7 @@ async function processPanelPending(env,msg) {
     if(!media&&!parsedContent.text) { await sendMessage(env,msg.chat.id,"نص الإعلان لا يمكن أن يكون فارغاً. أرسل نصاً ثم الأزرار الاختيارية."); return true; }
     const rawEntities=media?(msg.caption_entities||[]):(msg.entities||[]);
     const slicedEntities=sliceEntitiesForText(rawContent,parsedContent.text,rawEntities);
-    const transformed=applyCustomEmojiPlaceholders(parsedContent.text,slicedEntities);
-    const preview=media?{target:pending.target,...(photo?{photo_file_id:photo.file_id}:video?{video_file_id:video.file_id}:{document_file_id:document.file_id}),caption:safeString(transformed.text,900),caption_entities:transformed.entities,inline_keyboard:parsedContent.inline_keyboard}:{target:pending.target,text:safeString(transformed.text,4000),entities:transformed.entities,inline_keyboard:parsedContent.inline_keyboard};
+    const preview=media?{target:pending.target,...(photo?{photo_file_id:photo.file_id}:video?{video_file_id:video.file_id}:{document_file_id:document.file_id}),caption:safeString(parsedContent.text,900),caption_entities:slicedEntities,inline_keyboard:parsedContent.inline_keyboard}:{target:pending.target,text:safeString(parsedContent.text,4000),entities:slicedEntities,inline_keyboard:parsedContent.inline_keyboard};
     await env.DB.prepare(`INSERT INTO system_daki_state(system_scope,state_key,state_value,updated_at) VALUES('bot',?,?,CURRENT_TIMESTAMP) ON CONFLICT(system_scope,state_key) DO UPDATE SET state_value=excluded.state_value,updated_at=CURRENT_TIMESTAMP`).bind(`broadcast_preview:${userId}`,JSON.stringify(preview)).run();
     await clearPanelPending(env,userId);
     if(pending.prompt_message_id) await tg(env,"deleteMessage",{chat_id:msg.chat.id,message_id:pending.prompt_message_id}).catch(()=>{});
@@ -1335,14 +1290,6 @@ async function processPanelPending(env,msg) {
     case "subscription_text": await setSetting(env,"subscription_text",safeString(value,1500),userId); out="تم تحديث رسالة الاشتراك."; break;
     case "subscription_channel": await setSetting(env,"subscription_channel",safeString(value,100),userId); out="تم حفظ القناة. أرسل رابط القناة إذا كانت خاصة أو لا يمكن تكوين رابطها تلقائياً."; break;
     case "subscription_url": await setSetting(env,"subscription_url",safeString(value,500),userId); out="تم حفظ رابط القناة."; break;
-    case "emoji_default_release": case "emoji_default_outage": case "emoji_default_recovery": {
-      if(userId!==OWNER_ID) { out="هذا الإعداد متاح للمالك الرئيسي فقط."; break; }
-      if(value.toLowerCase()==="none") { await setSetting(env,`custom_emoji_default_${pending.type.replace("emoji_default_","")}`,"",userId); out="تم إلغاء الرمز الافتراضي."; break; }
-      if(!/^\d{1,20}$/.test(value)) { out="أرسل custom_emoji_id رقمياً فقط، أو اكتب none لإلغاء الرمز."; break; }
-      const found=await env.DB.prepare("SELECT emoji_id FROM system_bot_custom_emojis WHERE emoji_id=?").bind(value).first();
-      if(!found) { out="هذا المعرّف غير موجود في مكتبة Premium Emoji. استورد الحزمة أولاً."; break; }
-      await setSetting(env,`custom_emoji_default_${pending.type.replace("emoji_default_","")}`,value,userId); out="تم حفظ الرمز الافتراضي."; break;
-    }
     case "addadmin": case "removeadmin": {
       let target=value;
       if(target.startsWith("@")) { const found=await findUserProfileByUsername(env,"bot",target); target=found?.telegram_user_id||""; }
@@ -1622,7 +1569,7 @@ async function handlePanelCallback(env,query,data) {
     return true;
   }
   if(data==="panel:home") { await renderPanel(env,query,"home"); return true; }
-  if(data.startsWith("panel:input:")) { const type=data.slice("panel:input:".length); if((type==="addadmin"||type==="removeadmin"||type==="role_target")&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"إدارة المشرفين والرتب متاحة للمالك الرئيسي فقط."); return true; } if(type==="clearmemory"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"users.erase"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية مسح ذاكرة المستخدمين."); return true; } if(type.startsWith("welcome_text")&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"instructions.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل رسائل الترحيب."); return true; } if(["subscription_text","subscription_channel","subscription_url","subscription_add"].includes(type)&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل إعدادات الاشتراك."); return true; } if(type==="bot_name"&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"تغيير هوية البوت متاح للمالك الرئيسي فقط."); return true; } if(type==="custom_command"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"commands.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الأوامر."); return true; } await setPanelPending(env,actor,{type:type==="custom_command"?"custom_command_name":type}); const prompts={bot_name:"أرسل الاسم الجديد للبوت.",welcome_text:"أرسل رسالة الترحيب العربية الجديدة. استخدم {name} لاسم المستخدم.",welcome_text_ar:"أرسل رسالة الترحيب العربية. استخدم {name} لاسم المستخدم.",welcome_text_en:"Send the English welcome message. Use {name} for the user name.",welcome_text_de:"Sende die deutsche Begrüßung. Verwende {name} für den Namen.",welcome_text_fr:"Envoyez le message d'accueil français. Utilisez {name} pour le nom.",welcome_text_es:"Envía el mensaje de bienvenida en español. Usa {name} para el nombre.",welcome_text_tr:"Türkçe karşılama mesajını gönder. İsim için {name} kullan.",welcome_text_pt:"Envie a mensagem de boas-vindas em português. Use {name} para o nome.",welcome_text_it:"Invia il messaggio di benvenuto in italiano. Usa {name} per il nome.",welcome_text_ru:"Отправьте приветствие на русском. Используйте {name} для имени.",welcome_text_zh:"发送中文欢迎消息。使用 {name} 表示用户姓名。",welcome_text_fa:"پیام خوشامد فارسی را ارسال کنید. از {name} برای نام استفاده کنید.",welcome_text_uk:"Надішліть українське привітання. Використовуйте {name} для імені.",welcome_text_ja:"日本語の歓迎メッセージを送信してください。名前には {name} を使用します。",welcome_text_hi:"हिंदी स्वागत संदेश भेजें। नाम के लिए {name} का उपयोग करें।",welcome_text_id:"Kirim pesan sambutan bahasa Indonesia. Gunakan {name} untuk nama.",addadmin:"أرسل ID أو username لإضافة الأدمن.",removeadmin:"أرسل ID أو username لإزالة الأدمن.",clearmemory:"أرسل ID أو username المستخدم لمسح ذاكرته.",role_target:"أرسل Telegram ID للمستخدم الذي تريد تعيين رتبة له.",custom_command:"أرسل اسم الأمر فقط دون /، وسأكمل معك بقية الخطوات.",subscription_text:"أرسل رسالة الاشتراك الإجباري.",subscription_channel:"أرسل @username أو ID القناة.",subscription_url:"أرسل رابط القناة.",subscription_add:"أرسل @username أو ID يبدأ بـ -100، ويمكن إضافة رابط الدعوة الخاصة بعد مسافة.",emoji_default_release:"أرسل custom_emoji_id الافتراضي لإعلانات التحديث.",emoji_default_outage:"أرسل custom_emoji_id الافتراضي لإشعار التعطل.",emoji_default_recovery:"أرسل custom_emoji_id الافتراضي لإشعار عودة الخدمة."}; await editPanelMessage(env,query,prompts[type]||"أرسل القيمة المطلوبة.",markup([])); return true; }
+  if(data.startsWith("panel:input:")) { const type=data.slice("panel:input:".length); if((type==="addadmin"||type==="removeadmin"||type==="role_target")&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"إدارة المشرفين والرتب متاحة للمالك الرئيسي فقط."); return true; } if(type==="clearmemory"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"users.erase"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية مسح ذاكرة المستخدمين."); return true; } if(type.startsWith("welcome_text")&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"instructions.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل رسائل الترحيب."); return true; } if(["subscription_text","subscription_channel","subscription_url","subscription_add"].includes(type)&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تعديل إعدادات الاشتراك."); return true; } if(type==="bot_name"&&actor!==OWNER_ID) { await sendMessage(env,query.message.chat.id,"تغيير هوية البوت متاح للمالك الرئيسي فقط."); return true; } if(type==="custom_command"&&actor!==OWNER_ID&&!(await hasPermission(env,actor,"commands.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الأوامر."); return true; } await setPanelPending(env,actor,{type:type==="custom_command"?"custom_command_name":type}); const prompts={bot_name:"أرسل الاسم الجديد للبوت.",welcome_text:"أرسل رسالة الترحيب العربية الجديدة. استخدم {name} لاسم المستخدم.",welcome_text_ar:"أرسل رسالة الترحيب العربية. استخدم {name} لاسم المستخدم.",welcome_text_en:"Send the English welcome message. Use {name} for the user name.",welcome_text_de:"Sende die deutsche Begrüßung. Verwende {name} für den Namen.",welcome_text_fr:"Envoyez le message d'accueil français. Utilisez {name} pour le nom.",welcome_text_es:"Envía el mensaje de bienvenida en español. Usa {name} para el nombre.",welcome_text_tr:"Türkçe karşılama mesajını gönder. İsim için {name} kullan.",welcome_text_pt:"Envie a mensagem de boas-vindas em português. Use {name} para o nome.",welcome_text_it:"Invia il messaggio di benvenuto in italiano. Usa {name} per il nome.",welcome_text_ru:"Отправьте приветствие на русском. Используйте {name} для имени.",welcome_text_zh:"发送中文欢迎消息。使用 {name} 表示用户姓名。",welcome_text_fa:"پیام خوشامد فارسی را ارسال کنید. از {name} برای نام استفاده کنید.",welcome_text_uk:"Надішліть українське привітання. Використовуйте {name} для імені.",welcome_text_ja:"日本語の歓迎メッセージを送信してください。名前には {name} を使用します。",welcome_text_hi:"हिंदी स्वागत संदेश भेजें। नाम के लिए {name} का उपयोग करें।",welcome_text_id:"Kirim pesan sambutan bahasa Indonesia. Gunakan {name} untuk nama.",addadmin:"أرسل ID أو username لإضافة الأدمن.",removeadmin:"أرسل ID أو username لإزالة الأدمن.",clearmemory:"أرسل ID أو username المستخدم لمسح ذاكرته.",role_target:"أرسل Telegram ID للمستخدم الذي تريد تعيين رتبة له.",custom_command:"أرسل اسم الأمر فقط دون /، وسأكمل معك بقية الخطوات.",subscription_text:"أرسل رسالة الاشتراك الإجباري.",subscription_channel:"أرسل @username أو ID القناة.",subscription_url:"أرسل رابط القناة.",subscription_add:"أرسل @username أو ID يبدأ بـ -100، ويمكن إضافة رابط الدعوة الخاصة بعد مسافة."}; await editPanelMessage(env,query,prompts[type]||"أرسل القيمة المطلوبة.",markup([])); return true; }
   if(data.startsWith("panel:broadcast:")) { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"broadcast.send"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية الإذاعة."); return true; } const target=data.slice("panel:broadcast:".length); const panelChat=query.message.chat.id, panelMessage=query.message.message_id; if(target==="cancel") { await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await clearPanelPending(env,actor); await editBroadcastMessage(env,query.message,panelText("تم إلغاء الإذاعة","لم يتم إرسال الإعلان."),{inline_keyboard:[]}); return true; } if(target==="confirm") { const row=await env.DB.prepare("SELECT state_value FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).first(); if(!row) { await editPanelMessage(env,query,panelText("لا توجد إذاعة معلقة","لم يتم العثور على معاينة للإرسال."),markup([])); return true; } const preview=JSON.parse(row.state_value); await env.DB.prepare("DELETE FROM system_daki_state WHERE system_scope='bot' AND state_key=?").bind(`broadcast_preview:${actor}`).run(); await editBroadcastMessage(env,query.message,panelText("بدأت الإذاعة","المستهدف: جارٍ الحساب","تم تجهيز الإرسال.",["نجح: 0","فشل: 0"]),{inline_keyboard:[]}); const result=await broadcastSend(env,actor,preview.target,preview,async p=>editBroadcastMessage(env,query.message,panelText("جاري الإذاعة",`المستهدف: ${p.total}`,`تمت المعالجة: ${p.completed}/${p.total}`,[`نجح: ${p.sent}`,`فشل: ${p.failed}`]),{inline_keyboard:[]}).catch(()=>{})); await audit(env,actor,"broadcast",preview.target,"",JSON.stringify(result)); await editBroadcastMessage(env,query.message,panelText("انتهت الإذاعة",`المستهدف: ${result.total}`,`نجح: ${result.sent}`,[`فشل: ${result.failed}`]),{inline_keyboard:[]}); return true; } const prompt=await sendMessage(env,panelChat,panelText("إعداد الإعلان",`الجمهور: ${target==="private"?"الخاص":target==="groups"?"المجموعات":"الجميع"}`,"أرسل نص الإعلان أو صورة أو فيديو أو مستنداً مع وصف اختياري. لإضافة أزرار روابط، أضف سطراً ---BUTTONS--- ثم كل زر في سطر بصيغة: اسم الزر: https://example.com. ستبقى لوحة الإذاعة الأصلية مفتوحة."),{reply_markup:{inline_keyboard:[[{text:"إلغاء",callback_data:"panel:broadcast:cancel"}]]}}); await setPanelPending(env,actor,{type:"broadcast",target,panel_chat_id:panelChat,panel_message_id:panelMessage,prompt_message_id:prompt?.message_id||null}); return true; }
   if(data==="panel:ban:add" || data==="panel:ban:remove") {
     if(actor!==OWNER_ID && !(await hasPermission(env,actor,"users.ban"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية إدارة الحظر."); return true; }
@@ -1758,84 +1705,6 @@ async function handlePanelCallback(env,query,data) {
     }
     await deleteSubscriptionChat(env,Number(data.slice("panel:subscription:del:".length)));
     await renderPanel(env,query,"subscription"); return true;
-  }
-  if(data.startsWith("panel:emoji:default:")) {
-    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"هذا الإعداد متاح للمالك فقط."); return true; }
-    const kind=data.slice("panel:emoji:default:".length);
-    if(!["release","outage","recovery"].includes(kind)) return true;
-    await setPanelPending(env,actor,{type:`emoji_default_${kind}`});
-    await editPanelMessage(env,query,panelText("تعيين الرمز الافتراضي",kind,"أرسل custom_emoji_id من المكتبة. أرسل none لإلغاء الرمز الافتراضي."),markup([])); return true;
-  }
-  if(data.startsWith("panel:emoji:pack:")) {
-    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
-    const match=data.match(/^panel:emoji:pack:(\d{1,3}):(\d{1,6})$/);
-    if(!match) return true;
-    const packIndex=Number(match[1]), page=Math.max(0,Number(match[2])||0), pageSize=12;
-    const packs=await listCustomEmojiPacks(env);
-    const pack=packs[packIndex];
-    if(!pack) { await answerCallback(env,query.id,"الحزمة غير موجودة."); return true; }
-    const setName=pack.set_name;
-    const result=await listCustomEmojisInPack(env,setName,pageSize,page*pageSize);
-    if(!result.total) { await answerCallback(env,query.id,"هذه الحزمة غير موجودة أو لا تحتوي على رموز."); await renderPanel(env,query,"emoji"); return true; }
-    const previewLines=[];
-    for(let i=0;i<result.items.length;i+=3) previewLines.push(result.items.slice(i,i+3).map(item=>`[${item.emoji_id}]`).join("   "));
-    const preview=`${pack.title}\nالصفحة ${page+1} من ${Math.max(1,Math.ceil(result.total/pageSize))}\n\n${previewLines.join("\n")}`;
-    const buttons=[];
-    for(let i=0;i<result.items.length;i+=3) buttons.push(result.items.slice(i,i+3).map((item,j)=>({text:`${item.is_favorite?"★ ":""}اختيار ${page*pageSize+i+j+1}`,callback_data:`panel:emoji:pick:${item.emoji_id}`})));
-    const nav=[];
-    if(page>0) nav.push({text:"العودة",callback_data:`panel:emoji:pack:${packIndex}:${page-1}`});
-    if((page+1)*pageSize<result.total) nav.push({text:"التالي",callback_data:`panel:emoji:pack:${packIndex}:${page+1}`});
-    if(nav.length) buttons.push(nav);
-    buttons.push([{text:"العودة إلى الحزم",callback_data:"panel:emoji"}]);
-    await sendMessage(env,query.message.chat.id,preview,{reply_markup:{inline_keyboard:buttons}});
-    await answerCallback(env,query.id,"تم عرض الرموز المميزة الفعلية.");
-    return true;
-  }
-  if(data.startsWith("panel:emoji:pick:")) {
-    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
-    const emojiId=data.slice("panel:emoji:pick:".length);
-    const item=await env.DB.prepare("SELECT emoji_id,set_name,emoji,is_favorite FROM system_bot_custom_emojis WHERE emoji_id=?").bind(emojiId).first();
-    if(!item) { await answerCallback(env,query.id,"الرمز غير موجود."); return true; }
-    const state=await toggleCustomEmojiFavorite(env,emojiId);
-    await sendMessage(env,query.message.chat.id,`معاينة الرمز: [${emojiId}]\nالمعرّف: ${emojiId}\nالحزمة: ${item.set_name}\nالمفضلة: ${Number(state?.is_favorite)===1?"نعم":"لا"}`);
-    await answerCallback(env,query.id,Number(state?.is_favorite)===1?"أُضيف الرمز إلى المفضلة.":"أُزيل الرمز من المفضلة.");
-    return true;
-  }
-  if(data.startsWith("panel:emoji:fav:")) {
-    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
-    await toggleCustomEmojiFavorite(env,data.slice("panel:emoji:fav:".length));
-    await renderPanel(env,query,"emoji"); return true;
-  }
-  if(data==="panel:emoji:import") {
-    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
-    await setPanelPending(env,actor,{type:"emoji_import"});
-    await editPanelMessage(env,query,panelText("استيراد حزمة Premium Emoji","رابط Telegram","أرسل رابطاً بصيغة https://t.me/addemoji/PackName. سيتم التحقق من نوع الحزمة عبر Telegram."),markup([])); return true;
-  }
-  if(data==="panel:emoji:defaults") {
-    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
-    const results=await Promise.allSettled(DEFAULT_CUSTOM_EMOJI_PACK_URLS.map(link=>importCustomEmojiPack(env,tg,link)));
-    const ok=results.filter(result=>result.status==="fulfilled").length;
-    const failed=results.flatMap((result,index)=>result.status==="rejected"?[`${DEFAULT_CUSTOM_EMOJI_PACK_URLS[index].split("/").pop()}: ${safeString(result.reason?.message||result.reason,100)}`]:[]);
-    await sendMessage(env,query.message.chat.id,`اكتمل استيراد الحزم: ${ok}/${DEFAULT_CUSTOM_EMOJI_PACK_URLS.length}.`+(failed.length?`\nتعذر استيراد:\n${failed.join("\n")}`:""));
-    await renderPanel(env,query,"emoji"); return true;
-  }
-  if(data==="panel:emoji:list") {
-    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"إدارة المكتبة متاحة للمالك فقط."); return true; }
-    const rows=await env.DB.prepare("SELECT emoji_id,set_name,emoji,is_favorite FROM system_bot_custom_emojis WHERE is_favorite=1 ORDER BY added_at DESC LIMIT 24").all();
-    const items=rows.results||[];
-    if(!items.length) { await editPanelMessage(env,query,panelText("الرموز المفضلة","المكتبة","لم تضف أي رمز إلى المفضلة بعد."),markup([])); return true; }
-    const lines=[]; for(let i=0;i<items.length;i+=3) lines.push(items.slice(i,i+3).map(e=>`[${e.emoji_id}]`).join("   "));
-    const buttons=[]; for(let i=0;i<items.length;i+=3) buttons.push(items.slice(i,i+3).map((e,j)=>({text:`إزالة ${i+j+1}`,callback_data:`panel:emoji:pick:${e.emoji_id}`})));
-    buttons.push([{text:"العودة إلى الحزم",callback_data:"panel:emoji"}]);
-    await sendMessage(env,query.message.chat.id,`الرموز المفضلة — معاينة فعلية\n\n${lines.join("\n")}`,{reply_markup:{inline_keyboard:buttons}});
-    return true;
-  }
-  if(data.startsWith("panel:emoji:delete:")) {
-    if(actor!==OWNER_ID) { await answerCallback(env,query.id,"الحذف متاح للمالك فقط."); return true; }
-    const index=Number(data.slice("panel:emoji:delete:".length));
-    const pack=(await listCustomEmojiPacks(env))[index];
-    if(pack) await removeCustomEmojiPack(env,pack.set_name);
-    await renderPanel(env,query,"emoji"); return true;
   }
   if(data==="panel:subscription:toggle") { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تغيير إعداد الاشتراك."); return true; } const enabled=await getSetting(env,"subscription_enabled","0"); if(enabled!=="1" && (await ensureLegacySubscriptionImported(env)).length===0) { await sendMessage(env,query.message.chat.id,"أضف قناة أو مجموعة واحدة على الأقل قبل تفعيل الاشتراك الإجباري."); await renderPanel(env,query,"subscription"); return true; } await setSetting(env,"subscription_enabled",enabled==="1"?"0":"1",actor); await renderPanel(env,query,"subscription"); return true; }
   if(data==="panel:subscription:notify") { if(actor!==OWNER_ID&&!(await hasPermission(env,actor,"security.manage"))) { await sendMessage(env,query.message.chat.id,"ليست لديك صلاحية تغيير إعداد الاشتراك."); return true; } const enabled=await getSetting(env,"subscription_notify","0"); await setSetting(env,"subscription_notify",enabled==="1"?"0":"1",actor); await renderPanel(env,query,"subscription"); return true; }
