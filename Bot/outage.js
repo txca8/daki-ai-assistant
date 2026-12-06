@@ -1,3 +1,4 @@
+import { applyCustomEmojiPlaceholders } from "./custom-emoji.js";
 const UPDATES_CHANNEL = "@DakiUpdates";
 const UPDATES_URL = "https://t.me/DakiUpdates";
 
@@ -44,7 +45,7 @@ export async function flushBotAnnouncements(env, sendMessage, limit = 10) {
     WHERE status='sending' AND updated_at<?`).bind(Date.now(), Date.now() - 120_000).run();
   await env.DB.prepare(`DELETE FROM system_bot_announcements_outbox
     WHERE status='sent' AND sent_at<?`).bind(Date.now() - 90 * 24 * 60 * 60 * 1000).run();
-  const due = await env.DB.prepare(`SELECT id,dedupe_key,chat_id,message_text,attempts
+  const due = await env.DB.prepare(`SELECT id,dedupe_key,chat_id,message_text,attempts,kind
     FROM system_bot_announcements_outbox
     WHERE status='pending' AND next_attempt_at<=?
     ORDER BY id LIMIT ?`).bind(Date.now(), Math.max(1, Math.min(25, Number(limit) || 10))).all();
@@ -56,7 +57,11 @@ export async function flushBotAnnouncements(env, sendMessage, limit = 10) {
     if (!Number(claim?.meta?.changes || 0)) continue;
     attempted++;
     try {
-      await sendMessage(env, item.chat_id, item.message_text);
+      const setting = await env.DB.prepare("SELECT config_value FROM system_config WHERE system_scope='bot' AND config_key=?").bind(`custom_emoji_default_${item.kind}`).first();
+      const emojiId=String(setting?.config_value||"").trim();
+      const messageText=emojiId && /^\d{1,20}$/.test(emojiId) ? `[${emojiId}] ${item.message_text}` : item.message_text;
+      const prepared=applyCustomEmojiPlaceholders(messageText);
+      await sendMessage(env,item.chat_id,prepared.text,prepared.entities.length?{entities:prepared.entities}:{} ,item.kind);
       await env.DB.prepare(`UPDATE system_bot_announcements_outbox
         SET status='sent', sent_at=?, updated_at=?, last_error=NULL WHERE id=? AND status='sending'`)
         .bind(Date.now(), Date.now(), item.id).run();
