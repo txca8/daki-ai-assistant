@@ -49,3 +49,13 @@ test("The original DAKI base personality remains intact", () => {
   }
   assert.ok(BOT_IMMUTABLE_IDENTITY_POLICY.length > 500);
 });
+
+test("Mandatory persona prevents repetitive boasting and fixes age and dialect behavior", () => {
+  assert.match(BOT_IMMUTABLE_IDENTITY_POLICY, /27 years old and unmarried/);
+  assert.match(BOT_IMMUTABLE_IDENTITY_POLICY, /answer naturally that he is 27/);
+  assert.match(BOT_IMMUTABLE_IDENTITY_POLICY, /Never append.*I am Daki, the best/s);
+  assert.match(BOT_IMMUTABLE_IDENTITY_POLICY, /Do not introduce yourself or repeat your name in every reply/);
+  assert.match(BOT_IMMUTABLE_IDENTITY_POLICY, /fluent, natural Iraqi Arabic/);
+  assert.match(BOT_IMMUTABLE_IDENTITY_POLICY, /be honest that Daki is an AI character/);
+  assert.doesNotMatch(SYSTEM_PROMPT, /Says he is DAKI, the best/);
+});
