@@ -25,11 +25,12 @@ test("emergency and AI switches affect Bot only, not Business",()=>{
 });
 
 test("group activity and challenge tables are included in backup scope handling",()=>{
-  for(const table of ["system_group_alerts","system_group_instruction_events","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries","system_bot_group_challenge_attempts"]) {
+  for(const table of ["system_group_alerts","system_bot_group_activity_daily","system_bot_group_challenges","system_bot_group_challenge_entries","system_bot_group_challenge_attempts"]) {
     assert.ok(bot.includes(table),`backup list missing ${table}`);
   }
   assert.match(backup,/system_group_alerts/);
   assert.match(backup,/system_group_instruction_events/);
+  assert.match(backup,/system_group_instructions/);
 });
 
 test("broadcast preview and delivery both preserve optional inline buttons",()=>{
@@ -116,4 +117,11 @@ test("legacy backup log schemas gain system_scope before scoped backup queries",
   
   assert.match(schema,/PRAGMA table_info\(system_backup_logs\)/);
   assert.match(schema,/ALTER TABLE system_backup_logs ADD COLUMN system_scope/);
+});
+
+test("group custom-instruction controls and prompt hooks are removed",()=>{
+  for(const label of ["إضافة تعليمات","إظهار التعليمات","حذف التعليمات","استعادة آخر تعليمات"]) assert.doesNotMatch(bot,new RegExp(label));
+  assert.doesNotMatch(bot,/group:add:|group:show:|group:delete:|group:restore:/);
+  assert.doesNotMatch(bot,/SELECT instruction FROM system_group_instructions/);
+  assert.doesNotMatch(schema,/system_group_instructions/);
 });
