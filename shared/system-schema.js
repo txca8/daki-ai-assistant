@@ -111,11 +111,6 @@ export const ADDITIONAL_SCHEMA = [
     PRIMARY KEY(system_scope,chat_id,user_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_system_group_bans_user ON system_group_bans(system_scope,user_id)`,
-  `CREATE TABLE IF NOT EXISTS system_group_instructions (
-    chat_id TEXT NOT NULL, instruction TEXT NOT NULL, created_by TEXT NOT NULL,
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY(chat_id)
-  )`,
   `CREATE TABLE IF NOT EXISTS system_group_usage_stats (
     chat_id TEXT NOT NULL, event_date TEXT NOT NULL, quantity INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(chat_id,event_date)
