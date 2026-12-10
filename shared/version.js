@@ -1,1 +1,1 @@
-export const DAKI_VERSION = "3.2.0";
+export const DAKI_VERSION = "3.2.2";
