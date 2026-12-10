@@ -93,6 +93,7 @@ export async function processHeartMessage(env, msg, options = {}) {
   recordStage(trace, "heart_context_read_ms", contextStarted);
 
   const aiStarted = performance.now();
+  let deliveryAttempted = false;
   trace && (trace.currentStage = "heart_layer_decision");
   try {
     const [database, ai] = await Promise.all([
@@ -123,18 +124,22 @@ export async function processHeartMessage(env, msg, options = {}) {
       onProviderEvent: event => addTraceProviderEvent(trace, event)
     });
     recordStage(trace, "heart_layer_ai_decision_ms", aiStarted);
-    try { await markBotAIRecovered(env, sendMessage); }
-    catch (recoveryError) { console.warn("DAKI_HEART_RECOVERY_NOTICE_FAILED", plain(recoveryError?.message || recoveryError, 180)); }
 
     const outcome = parseHeartDecision(result.reply);
-    if (outcome.decision !== "REPLY") return { considered: true, decision: "PASS", handled: true };
+    // A PASS or malformed model response must not swallow an explicitly
+    // addressed message. Let the ordinary Bot pipeline handle that request.
+    if (outcome.decision !== "REPLY") return { considered: true, decision: "PASS", handled: false };
 
     const deliveryStarted = performance.now();
     trace && (trace.currentStage = "heart_layer_reply_delivery");
+    deliveryAttempted = true;
     const sent = await sendMessage(env, msg.chat.id, outcome.reply, {
       reply_parameters: { message_id: currentTarget, allow_sending_without_reply: true }
     });
     recordStage(trace, "heart_layer_reply_delivery_ms", deliveryStarted);
+    // Recovery is announced only after Telegram confirms that a real reply was sent.
+    try { await markBotAIRecovered(env, sendMessage); }
+    catch (recoveryError) { console.warn("DAKI_HEART_RECOVERY_NOTICE_FAILED", plain(recoveryError?.message || recoveryError, 180)); }
 
     // Keep DAKI's own response in the same short-lived context so later replies
     // never make the model forget what it said moments earlier.
@@ -160,8 +165,9 @@ export async function processHeartMessage(env, msg, options = {}) {
       try { await notifyBotAIOutage(env, `heart-layer:${chatId}:${userId}`, sendMessage); }
       catch (outageError) { console.warn("DAKI_HEART_OUTAGE_NOTICE_FAILED", plain(outageError?.message || outageError, 180)); }
     }
-    // Do not run a second ordinary AI request for the same explicit mention.
-    return { considered: true, decision: "PASS", failed: true, handled: true };
+    // A complete provider outage should not trigger a second AI rotation for
+    // the same update. Other failures may fall through to the ordinary handler.
+    return { considered: true, decision: "PASS", failed: true, handled: deliveryAttempted || isBotProviderOutage(error) };
   }
 }
 
