@@ -163,10 +163,12 @@ export function createMessageHandler(deps) {
 
   // Heart Layer runs after flood/link/content/ban/mute checks, but before the
   // normal mention/reply gate so it can understand unaddressed group discussion.
+  let heartContextForReply = "";
   if (!business && isGroup && scopedReplyConfig.ai_enabled !== "0" && typeof processHeartMessage === "function") {
     try {
       const heartResult = await processHeartMessage(env,msg,{ groupConfig, botUsername:BOT_USERNAME, sendMessage, trace });
       if (heartResult?.handled) return;
+      if (heartResult?.decision === "DIRECT" && heartResult.contextText) heartContextForReply = String(heartResult.contextText).slice(-7000);
     } catch(error) { console.warn("DAKI_HEART_LAYER_HOOK_FAILED", safeString(error?.message||error,180)); }
   }
 
@@ -459,7 +461,10 @@ if (business) {
     }
     let parsed;
     try {
-      parsed = await aiReply(env, conversation.id, actorId, messageText, business, (!business && isGroup) ? chatId : null, msg.message_id, business ? null : trace);
+      const replyInput = (!business && isGroup && heartContextForReply)
+        ? `سياق المجموعة السابق (للفهم فقط، أجب عن النداء الحالي ولا ترد على الرسائل السابقة):\n${heartContextForReply}\n\nالرسالة الموجهة إليك الآن: ${messageText}`
+        : messageText;
+      parsed = await aiReply(env, conversation.id, actorId, replyInput, business, (!business && isGroup) ? chatId : null, msg.message_id, business ? null : trace);
     } finally {
       if (botTypingTimer !== null) clearInterval(botTypingTimer);
     }
