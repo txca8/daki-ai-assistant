@@ -475,7 +475,7 @@ if (business) {
       try {
         const sentMessage = await sendAnswerPart(env, chatId, parts[i], msg, business, i < parts.length - 1);
         if (!business && isGroup && typeof rememberHeartBotReply === "function") {
-          rememberHeartBotReply(chatId, parts[i], sentMessage?.message_id || "");
+          rememberHeartBotReply(chatId, parts[i], sentMessage?.message_id || "", heartContextForReply);
         }
       } catch (formatError) {
         if (/parse entities|can't parse|unsupported start tag|unsupported end tag/i.test(String(formatError?.message || formatError))) {
@@ -483,7 +483,7 @@ if (business) {
           if (business) fallbackOptions.reply_markup = assistantControlKeyboard(false, msg?.business_connection_id);
           const sentMessage = await sendMessage(env, chatId, parts[i], fallbackOptions);
           if (!business && isGroup && typeof rememberHeartBotReply === "function") {
-            rememberHeartBotReply(chatId, parts[i], sentMessage?.message_id || "");
+            rememberHeartBotReply(chatId, parts[i], sentMessage?.message_id || "", heartContextForReply);
           }
         } else {
           throw formatError;
