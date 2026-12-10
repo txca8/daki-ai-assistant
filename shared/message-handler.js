@@ -2,7 +2,7 @@ import { getScopedConfigValue } from "../shared/system-settings.js";
 
 // Dedicated message-processing module. Dependencies are injected by its owning system.
 export function createMessageHandler(deps) {
-  const { processHeartMessage, OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, incrementUsageCounter, notifyBotAIOutage, releaseBotAIOutageNotification, markBotAIRecovered, botOutageReply, isBotProviderOutage, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, notifyNewUser, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate, checkBotSubscription } = deps;
+  const { processHeartMessage, rememberHeartBotReply, OWNER_ID, BOT_USERNAME, CHANNEL_URL, ADMIN_COMMANDS, ADMIN_ROLE_RANK, incrementUsageCounter, notifyBotAIOutage, releaseBotAIOutageNotification, markBotAIRecovered, botOutageReply, isBotProviderOutage, sendMessage, getUserId, loadSystemConfig, upsertUser, upsertGroup, loadSystemGroupConfig, logError, tg, nowTs, getAdmin, parseCommand, assistantPauseStateKey, getSetting, isGroupAllowed, isSystemBanned, handoffStateKey, continuationStateKey, isContinueRequest, sendAnswerPart, safeString, getConversation, loadHistory, claimStoredMessage, detectHumanHandoffIntent, channelKeyboard, hasWelcomed, markWelcomed, notifyNewUser, sendWelcome, restoreBackup, commandReply, audit, isSystemContentBlocked, consumeSystemRateLimit, businessScheduleState, conversationKey, aiReply, splitAnswerCoherently, replyOptions, markBusinessMessageRead, assistantControlKeyboard, isPrivate, processPanelPending, handleGroupCommandsText, handleGroupWelcome, sendSubscriptionGate, checkBotSubscription } = deps;
   return async function handleMessage(env, msg, business, trace = null) {
   if (!msg?.chat || !msg?.from) return;
   const actorId = getUserId(msg.from);
@@ -161,14 +161,14 @@ export function createMessageHandler(deps) {
     ).bind(String(actorId), String(chatId)).run();
   }
 
-  // Heart Layer runs after flood/link/content/ban/mute checks, but before the
-  // normal mention/reply gate so it can understand unaddressed group discussion.
+  // Heart Layer stores a tiny in-isolate context only; it performs no D1 work
+  // and never calls AI for passive group messages. It returns context only on a direct call.
   let heartContextForReply = "";
   if (!business && isGroup && scopedReplyConfig.ai_enabled !== "0" && typeof processHeartMessage === "function") {
     try {
       const heartResult = await processHeartMessage(env,msg,{ groupConfig, botUsername:BOT_USERNAME, sendMessage, trace });
       if (heartResult?.handled) return;
-      if (heartResult?.decision === "DIRECT" && heartResult.contextText) heartContextForReply = String(heartResult.contextText).slice(-7000);
+      if (heartResult?.decision === "DIRECT" && heartResult.contextText) heartContextForReply = String(heartResult.contextText).slice(0, 6500);
     } catch(error) { console.warn("DAKI_HEART_LAYER_HOOK_FAILED", safeString(error?.message||error,180)); }
   }
 
@@ -461,10 +461,7 @@ if (business) {
     }
     let parsed;
     try {
-      const replyInput = (!business && isGroup && heartContextForReply)
-        ? `سياق المجموعة السابق (للفهم فقط، أجب عن النداء الحالي ولا ترد على الرسائل السابقة):\n${heartContextForReply}\n\nالرسالة الموجهة إليك الآن: ${messageText}`
-        : messageText;
-      parsed = await aiReply(env, conversation.id, actorId, replyInput, business, (!business && isGroup) ? chatId : null, msg.message_id, business ? null : trace);
+      parsed = await aiReply(env, conversation.id, actorId, messageText, business, (!business && isGroup) ? chatId : null, msg.message_id, business ? null : trace, heartContextForReply);
     } finally {
       if (botTypingTimer !== null) clearInterval(botTypingTimer);
     }
@@ -476,12 +473,18 @@ if (business) {
     for (let i = 0; i < parts.length; i++) {
       if (i > 0) await new Promise(resolve => setTimeout(resolve, 1100));
       try {
-        await sendAnswerPart(env, chatId, parts[i], msg, business, i < parts.length - 1);
+        const sentMessage = await sendAnswerPart(env, chatId, parts[i], msg, business, i < parts.length - 1);
+        if (!business && isGroup && typeof rememberHeartBotReply === "function") {
+          rememberHeartBotReply(chatId, parts[i], sentMessage?.message_id || "");
+        }
       } catch (formatError) {
         if (/parse entities|can't parse|unsupported start tag|unsupported end tag/i.test(String(formatError?.message || formatError))) {
           const fallbackOptions = replyOptions(msg, business);
           if (business) fallbackOptions.reply_markup = assistantControlKeyboard(false, msg?.business_connection_id);
-          await sendMessage(env, chatId, parts[i], fallbackOptions);
+          const sentMessage = await sendMessage(env, chatId, parts[i], fallbackOptions);
+          if (!business && isGroup && typeof rememberHeartBotReply === "function") {
+            rememberHeartBotReply(chatId, parts[i], sentMessage?.message_id || "");
+          }
         } else {
           throw formatError;
         }
