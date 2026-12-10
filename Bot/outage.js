@@ -82,7 +82,7 @@ async function publish(env, sendMessage, dedupeKey, kind, text) {
 export async function notifyBotAIOutage(env, userId, sendMessage) {
   await ensureState(env);
   const transition = await env.DB.prepare(
-    "UPDATE system_bot_ai_outage SET outage_id = outage_id + 1, is_outage = 1, started_at = CURRENT_TIMESTAMP, recovered_at = NULL WHERE id = 1 AND is_outage = 0 RETURNING outage_id"
+    "UPDATE system_bot_ai_outage SET outage_id = outage_id + 1, is_outage = 1, started_at = CURRENT_TIMESTAMP, recovered_at = NULL WHERE id = 1 AND is_outage = 0 AND (recovered_at IS NULL OR recovered_at <= datetime('now','-3 minutes')) RETURNING outage_id"
   ).first();
   const state = await env.DB.prepare(
     "SELECT outage_id FROM system_bot_ai_outage WHERE id = 1 AND is_outage = 1"
