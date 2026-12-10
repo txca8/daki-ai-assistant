@@ -557,7 +557,7 @@ async function isGroupAllowed(env, chatId, textMessage, replyTo, business = fals
 const mention = new RegExp(`@${BOT_USERNAME}\\b`, "i").test(textMessage || "");
 const replyUsername = String(replyTo?.from?.username || "").replace(/^@/, "").toLowerCase();
 const reply = replyUsername === BOT_USERNAME.toLowerCase();
-const keyword = !business && /(^|[^\p{L}\p{N}_])بوت(?=$|[^\p{L}\p{N}_])/u.test(textMessage || "");
+const keyword = !business && /(^|[^\p{L}\p{N}_])(?:بوت|داكي)(?=$|[^\p{L}\p{N}_])/iu.test(textMessage || "");
 return mention || reply || keyword;
 }
 async function upsertGroup(env, chat, business = false) {
